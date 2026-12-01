@@ -300,7 +300,10 @@ reconstruct a receipt from an empty listing.
 On Vast, a 429 with the provider's [documented throttle message](https://docs.vast.ai/api-reference/rate-limits-and-errors)
 is an explicit refusal. The create endpoint also returns this message in a JSON
 `detail`. The status alone does not distinguish an opaque gateway response;
-that attempt stays unknown. No create is retried and an old receipt is not
+that attempt stays unknown. The client never resends a create. After an
+explicit throttle, the launcher keeps the offer for a fresh attempt with a
+new tag after its next poll. It advances boxes already in flight first and
+the original launch deadline still applies. An old receipt is not
 reclassified from missing evidence.
 
 `<state-dir>/run.json`, replaced whole at each change:

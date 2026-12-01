@@ -72,6 +72,10 @@ class CreateRefused(VastError, prov.CreateRefused):
     """The provider answered and did not rent a box (stale offer, bad request)."""
 
 
+class CreateThrottled(CreateRefused, prov.CreateThrottled):
+    """Vast explicitly refused this create at its rate limit."""
+
+
 class CreateUnknown(VastError, prov.CreateUnknown):
     """No usable answer: a box may or may not exist."""
 
@@ -181,17 +185,17 @@ class Vast:
     def create(self, offer_id: int, payload: dict) -> int:
         """Rent a box. Sent exactly once: a retry could rent a second one.
 
-        Raises CreateRefused only on an explicit no (a 4xx, or `success:
-        false`), and returns an id only from an explicit yes carrying one.
-        Everything else, including a timeout, a 5xx, an empty or malformed
-        answer, is CreateUnknown: a billable box may exist.
+        A documented throttle is CreateThrottled, a refusal the launcher can
+        wait out. A 408 or an unrecognized 429 is CreateUnknown, as is a lost,
+        malformed or 5xx reply: a billable box may exist. Other 4xx replies
+        and explicit negative answers are refusals. Only a yes with an ID wins.
         """
         try:
             data = self._call("PUT", f"/v0/asks/{offer_id}/", body=payload, retries=0)
         except VastError as exc:
-            refused = 400 <= exc.status < 500 and exc.status not in (408, 429)
             if exc.status == 429 and exc.code == "rate_limited":
-                refused = True
+                raise CreateThrottled(exc.status, str(exc)) from None
+            refused = 400 <= exc.status < 500 and exc.status not in (408, 429)
             raise (CreateRefused if refused else CreateUnknown)(exc.status, str(exc)) from None
         if isinstance(data, dict):
             if data.get("success") is False:

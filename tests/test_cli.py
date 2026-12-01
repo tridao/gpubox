@@ -468,7 +468,8 @@ def test_down_closes_the_receipt_after_a_rate_limited_spare(world, tmp_path, mon
     assert run(["down"]) == 0 and not provider.ours()
     state = State.load(tmp_path)
     assert state.closed
-    assert sorted(r["outcome"] for r in state.data["attempts"].values()) == ["gone", "refused"]
+    outcomes = [r["outcome"] for r in state.data["attempts"].values()]
+    assert set(outcomes) == {"gone", "refused"} and outcomes.count("gone") == 1
 
 
 def test_down_that_cannot_finish_says_what_to_do_and_keeps_the_key(

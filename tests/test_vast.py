@@ -105,11 +105,12 @@ def test_an_explicit_refusal_in_a_200_is_refused(wire):
         b"API requests too frequent: endpoint threshold=4.5",
         b'{"detail":"API requests too frequent endpoint threshold=4.5"}',
         b'{"success":false,"msg":"API requests too frequent"}',
+        b'{"error":"HTTPTooManyRequests","msg":"API requests too frequent","retry_after":1}',
     ],
 )
 def test_vast_rate_limit_on_create_is_refused_without_retry(wire, body):
     w = wire(urllib.error.HTTPError("https://example.org", 429, "err", {}, io.BytesIO(body)))
-    with pytest.raises(v.CreateRefused, match="rate_limited"):
+    with pytest.raises(v.CreateThrottled, match="rate_limited"):
         v.Vast("k").create(7, {})
     assert len(w.requests) == 1
 

@@ -206,6 +206,32 @@ def test_stale_offer_is_skipped_without_blame(tmp_path):
     only_winner_left(result, vast, state)
 
 
+def test_throttled_offer_survives_until_the_create_endpoint_recovers(tmp_path, monkeypatch):
+    launch, vast, state = start(tmp_path, {1: "ok", 2: "ok"}, spare=0, max_attempts=1)
+    create, sleep = vast.create, time.sleep
+    polls, calls = [], []
+
+    def wait(seconds):
+        if seconds == launch.policy.poll:
+            polls.append(seconds)
+        sleep(seconds)
+
+    def limited(offer_id, payload):
+        calls.append((offer_id, len(polls)))
+        assert len(calls) <= 3  # a tight retry loop fails immediately
+        if len(polls) < 2:
+            raise v.CreateThrottled(429, "rate limited")
+        return create(offer_id, payload)
+
+    monkeypatch.setattr(time, "sleep", wait)
+    monkeypatch.setattr(vast, "create", limited)
+    result = launch.run({})
+    assert calls == [(1001, 0), (1001, 1), (1001, 2)]
+    assert [a.state for a in result.attempts] == ["refused", "refused", "rented"]
+    only_winner_left(result, vast, state)
+    assert observed(result) == {(1, "healthy", None)} and foreign_untouched(vast)
+
+
 def test_offers_that_were_already_gone_do_not_use_up_the_attempts(tmp_path):
     # Seen live: two stale offers in a row. They rented nothing, so they do
     # not count against --max-attempts; boxes that were rented do.

@@ -396,7 +396,8 @@ options={"login": "mycluster", ...}`, to `up` (and to `down(run_id=...)`,
 tag. Each has an offer, machine, host, quoted `dph`, `instance_id` (when known)
 and `outcome`: `unknown`, `refused`, `rented` or `gone`. Use a persistent state
 directory per run. Vast's documented `API requests too frequent` response (HTTP
-429) is a refusal; the create is not retried. A bare or unrecognized 429, like
+429) is a refusal. The launcher waits one poll interval before trying that
+offer again, if it still needs a box. A bare or unrecognized 429, like
 a timeout, stays unknown until its box is identified; `down` with that state
 directory reports incomplete even if the listing is empty. Retry `down` later.
 A missing receipt or teardown by tag alone is not proof that no rental was made.

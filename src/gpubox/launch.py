@@ -807,9 +807,13 @@ class Launch:
                 raise
             except prov.CreateRefused as exc:
                 state.record(a.tag, outcome="refused")
-                # Usually a stale offer (rented between search and create).
                 a.state, a.detail = "refused", f"create refused: {exc}"
                 log(f"  {a.tag_name} {a.detail}")
+                if isinstance(exc, prov.CreateThrottled):
+                    # The endpoint is busy, not the host. Resume after the race's
+                    # normal poll sleep; existing boxes can still win first.
+                    offers.appendleft(o)
+                    return
                 continue
             except prov.CreateUnknown as exc:
                 # A box may exist. It keeps its slot; the sweep at the end looks
@@ -832,9 +836,9 @@ class Launch:
             log(f"  {a.tag_name} rented {noun} {iid}" + (f": {where}" if where else ""))
 
     def _sent(self) -> int:
-        """Creates that count against the attempts: those that may have rented a box. An
-        offer that was already gone ("refused") cost nothing, and a burst of them must not
-        end the launch; the list of offers is what bounds those."""
+        """Only creates that may have rented a box count against the rental budget.
+        Stale offers are discarded; throttled creates are paced by the poll loop
+        and bounded by the launch deadline."""
         return sum(a.state != "refused" for a in self.attempts.values())
 
     def _worth_waiting(self, offers: collections.deque, deadline: float) -> bool:

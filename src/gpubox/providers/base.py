@@ -25,7 +25,9 @@ see only this:
                               rented (the launch records it as refused). Sent once, unless the API
                               collapses repeats of it (Lium's idempotency key): then
                               it may be sent again, and once an answer was lost,
-                              only an id settles it
+                              only an id settles it. CreateThrottled is an explicit
+                              refusal of the request, not the offer: the launcher
+                              may try the offer later with a fresh tag.
     admit(id, label)          what must be done before a box is handed over, once
                               it runs (Lium: its lease set again); raises if it
                               cannot be, and the box is given up on
@@ -56,7 +58,14 @@ from dataclasses import dataclass
 
 from ..errors import ConfigError, InfraError
 
-__all__ = ["ConfigError", "CreateRefused", "CreateUnknown", "ProviderError", "View"]
+__all__ = [
+    "ConfigError",
+    "CreateRefused",
+    "CreateThrottled",
+    "CreateUnknown",
+    "ProviderError",
+    "View",
+]
 
 
 class ProviderError(InfraError):
@@ -72,6 +81,10 @@ class ProviderError(InfraError):
 
 class CreateRefused(ProviderError):
     """The provider answered and did not rent a box (stale offer, bad request)."""
+
+
+class CreateThrottled(CreateRefused):
+    """The provider refused this request, not the offer. A later attempt is safe."""
 
 
 class CreateUnknown(ProviderError):
