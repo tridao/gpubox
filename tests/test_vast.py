@@ -98,6 +98,39 @@ def test_an_explicit_refusal_in_a_200_is_refused(wire):
         v.Vast("k").create(7, {})
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"API requests too frequent",
+        b"API requests too frequent: endpoint threshold=4.5",
+        b'{"detail":"API requests too frequent endpoint threshold=4.5"}',
+        b'{"success":false,"msg":"API requests too frequent"}',
+    ],
+)
+def test_vast_rate_limit_on_create_is_refused_without_retry(wire, body):
+    w = wire(urllib.error.HTTPError("https://example.org", 429, "err", {}, io.BytesIO(body)))
+    with pytest.raises(v.CreateRefused, match="rate_limited"):
+        v.Vast("k").create(7, {})
+    assert len(w.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        b"Too Many Requests",
+        b"API requests too frequent: fake_pull_secret",
+        b'{"success":true,"detail":"API requests too frequent"}',
+    ],
+)
+def test_opaque_429_is_not_proof_of_refusal(wire, body):
+    w = wire(urllib.error.HTTPError("https://example.org", 429, "err", {}, io.BytesIO(body)))
+    with pytest.raises(v.CreateUnknown) as caught:
+        v.Vast("k").create(7, {})
+    assert str(caught.value) == "PUT /v0/asks/7/: HTTP 429"
+    assert len(w.requests) == 1
+
+
 @pytest.mark.parametrize("code", ["spend_limit_reached", "no_such_ask", "fake_pull_secret"])
 def test_create_error_only_reports_known_codes(wire, code):
     body = json.dumps({"error": code, "msg": "fake_pull_secret"}).encode()

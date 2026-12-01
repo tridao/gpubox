@@ -10,6 +10,7 @@ from __future__ import annotations
 import http.client
 import json
 import math
+import re
 import shlex
 import time
 import urllib.error
@@ -75,12 +76,28 @@ class CreateUnknown(VastError, prov.CreateUnknown):
     """No usable answer: a box may or may not exist."""
 
 
-def create_error_suffix(exc) -> str:
-    """Only known create error codes are safe to report. Messages can echo credentials."""
+def create_error_code(exc) -> str | None:
+    """Only recognized create errors are safe to report. Messages can echo credentials."""
     try:
-        data = json.loads(exc.read(8192))
+        body = exc.read(8193)
+        if len(body) > 8192:
+            return None
+        text = body.decode().strip()
+        if exc.code == 429:
+            # Vast documents both a plain-text throttle and a JSON detail or msg.
+            if text.startswith("{"):
+                data = json.loads(text)
+                if data.get("success", False) is not False or "new_contract" in data:
+                    return None
+                text = data.get("detail", data.get("msg", data.get("message")))
+            if isinstance(text, str) and re.fullmatch(
+                r"API requests too frequent(?::? endpoint threshold=[0-9]+(?:\.[0-9]+)?)?", text
+            ):
+                return "rate_limited"
+            return None
+        data = json.loads(text)
     except (ValueError, OSError, http.client.HTTPException, RecursionError):
-        return ""
+        return None
     code = data.get("error") if isinstance(data, dict) else None
     if code in (
         "spend_limit_reached",
@@ -89,8 +106,8 @@ def create_error_suffix(exc) -> str:
         "invalid_price",
         "no_ssh_key_for_vm",
     ):
-        return f" ({code})"
-    return ""
+        return code
+    return None
 
 
 class Vast:
@@ -124,14 +141,17 @@ class Vast:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     return json.loads(resp.read() or b"{}")
             except urllib.error.HTTPError as exc:
-                suffix = ""
+                code = None
                 if method == "PUT" and path.startswith("/v0/asks/") and 400 <= exc.code < 500:
-                    suffix = create_error_suffix(exc)
+                    code = create_error_code(exc)
                 exc.close()
                 if (exc.code == 429 or exc.code >= 500) and attempt < retries:
                     time.sleep(2**attempt)
                     continue
-                raise VastError(exc.code, f"{method} {path}: HTTP {exc.code}{suffix}") from None
+                suffix = f" ({code})" if code else ""
+                error = VastError(exc.code, f"{method} {path}: HTTP {exc.code}{suffix}")
+                error.code = code
+                raise error from None
             except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
                 # Includes a body cut short or one that is not JSON.
                 if attempt < retries:
@@ -170,6 +190,8 @@ class Vast:
             data = self._call("PUT", f"/v0/asks/{offer_id}/", body=payload, retries=0)
         except VastError as exc:
             refused = 400 <= exc.status < 500 and exc.status not in (408, 429)
+            if exc.status == 429 and exc.code == "rate_limited":
+                refused = True
             raise (CreateRefused if refused else CreateUnknown)(exc.status, str(exc)) from None
         if isinstance(data, dict):
             if data.get("success") is False:

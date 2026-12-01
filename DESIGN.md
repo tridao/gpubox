@@ -297,6 +297,12 @@ rentals as gone, but cannot turn an unknown into a refusal. The file and its
 parent directory are synced before a write returns. Tag-only cleanup cannot
 reconstruct a receipt from an empty listing.
 
+On Vast, a 429 with the provider's [documented throttle message](https://docs.vast.ai/api-reference/rate-limits-and-errors)
+is an explicit refusal. The create endpoint also returns this message in a JSON
+`detail`. The status alone does not distinguish an opaque gateway response;
+that attempt stays unknown. No create is retried and an old receipt is not
+reclassified from missing evidence.
+
 `<state-dir>/run.json`, replaced whole at each change:
 
 ```
@@ -917,4 +923,3 @@ it does not tell the forms apart). dstack takes `gpu: A100:80GB:2` on top of
 it. SkyPilot keeps a list of canonical names (some with memory in them,
 "A100-80GB") and a catalog per cloud, canonicalizes what is asked without
 case, and refuses an ambiguous name.
-

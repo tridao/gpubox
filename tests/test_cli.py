@@ -13,6 +13,7 @@ from gpubox import onbox
 from gpubox import api, cli, gate, job
 from gpubox import policy as pol
 from gpubox.providers import vast as v
+from gpubox.providers.vast import Vast
 from gpubox.state import State, make_tag, parse_tag, state_lock
 
 REFERENCE = json.loads((Path(__file__).parent / "fixtures/reference_requests.json").read_text())
@@ -440,6 +441,34 @@ def test_an_unanswered_create_keeps_the_receipt_open_after_teardown(world, tmp_p
         "gone",
         "unknown",
     ]
+
+
+def test_down_closes_the_receipt_after_a_rate_limited_spare(world, tmp_path, monkeypatch):
+    import io
+    import urllib.error
+
+    provider, run = world
+    create = provider.create
+    client = Vast("k")
+
+    def throttled(req, timeout):
+        raise urllib.error.HTTPError(
+            req.full_url, 429, "err", {}, io.BytesIO(b"API requests too frequent")
+        )
+
+    monkeypatch.setattr(v.urllib.request, "urlopen", throttled)
+    monkeypatch.setattr(
+        provider,
+        "create",
+        lambda offer, payload: (
+            client.create(offer, payload) if offer == 1002 else create(offer, payload)
+        ),
+    )
+    assert run(UP) == 0
+    assert run(["down"]) == 0 and not provider.ours()
+    state = State.load(tmp_path)
+    assert state.closed
+    assert sorted(r["outcome"] for r in state.data["attempts"].values()) == ["gone", "refused"]
 
 
 def test_down_that_cannot_finish_says_what_to_do_and_keeps_the_key(
