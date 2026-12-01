@@ -75,6 +75,24 @@ class CreateUnknown(VastError, prov.CreateUnknown):
     """No usable answer: a box may or may not exist."""
 
 
+def create_error_suffix(exc) -> str:
+    """Only known create error codes are safe to report. Messages can echo credentials."""
+    try:
+        data = json.loads(exc.read(8192))
+    except (ValueError, OSError, http.client.HTTPException, RecursionError):
+        return ""
+    code = data.get("error") if isinstance(data, dict) else None
+    if code in (
+        "spend_limit_reached",
+        "no_such_ask",
+        "invalid_args",
+        "invalid_price",
+        "no_ssh_key_for_vm",
+    ):
+        return f" ({code})"
+    return ""
+
+
 class Vast:
     def __init__(self, key: str, base: str = API_BASE, timeout: float = 20):
         self.key, self.base, self.timeout = key, base, timeout
@@ -106,12 +124,14 @@ class Vast:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
                     return json.loads(resp.read() or b"{}")
             except urllib.error.HTTPError as exc:
-                # Provider error bodies can echo a private registry login.
+                suffix = ""
+                if method == "PUT" and path.startswith("/v0/asks/") and 400 <= exc.code < 500:
+                    suffix = create_error_suffix(exc)
                 exc.close()
                 if (exc.code == 429 or exc.code >= 500) and attempt < retries:
                     time.sleep(2**attempt)
                     continue
-                raise VastError(exc.code, f"{method} {path}: HTTP {exc.code}") from None
+                raise VastError(exc.code, f"{method} {path}: HTTP {exc.code}{suffix}") from None
             except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as exc:
                 # Includes a body cut short or one that is not JSON.
                 if attempt < retries:

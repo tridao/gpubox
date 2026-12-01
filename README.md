@@ -72,6 +72,8 @@ A private image: `--registry-user USER` with the token in
 `GPUBOX_REGISTRY_TOKEN` (the registry comes from the image name). Vast and
 the host's docker daemon see the token, so make it a read-only pull token.
 Private pull reports omit the provider's raw status message and error body.
+Vast create refusals include recognized error codes: `spend_limit_reached`
+is a spending limit, not a shortage of offers.
 
 `--interruptible` rents interruptible boxes: cheaper, but they can end at any
 time. On Vast it bids `--bid-markup` (1.25)

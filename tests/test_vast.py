@@ -98,6 +98,16 @@ def test_an_explicit_refusal_in_a_200_is_refused(wire):
         v.Vast("k").create(7, {})
 
 
+@pytest.mark.parametrize("code", ["spend_limit_reached", "no_such_ask", "fake_pull_secret"])
+def test_create_error_only_reports_known_codes(wire, code):
+    body = json.dumps({"error": code, "msg": "fake_pull_secret"}).encode()
+    wire(urllib.error.HTTPError("https://example.org", 400, "bad", {}, io.BytesIO(body)))
+    with pytest.raises(v.CreateRefused) as caught:
+        v.Vast("k").create(7, {"image_login": "fake_pull_secret"})
+    expected = "" if code == "fake_pull_secret" else f" ({code})"
+    assert str(caught.value) == f"PUT /v0/asks/7/: HTTP 400{expected}"
+
+
 def test_private_pull_errors_do_not_echo_provider_bodies(wire):
     secret = "fake_pull_secret"
     for answer, kind in [
