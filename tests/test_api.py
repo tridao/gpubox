@@ -91,6 +91,38 @@ def test_jobs_through_the_library(world, tmp_path):
         assert late.wait(io.BytesIO()) == 143
 
 
+@pytest.mark.parametrize("collision", [False, True], ids=["started", "id-in-use"])
+def test_lost_start_reply_confirms_only_this_launch(world, tmp_path, monkeypatch, collision):
+    with launch(tmp_path) as run:
+        box = run.box()
+        job_id = job.new_job_id()
+        if collision:
+            assert box.start("exit 3\n", job_id=job_id).wait(io.BytesIO()) == 3
+        ssh = LocalSsh.ssh
+        starts = []
+
+        def drop_reply(self, ep, remote, **kw):
+            argv = ssh(self, ep, remote, **kw)
+            if remote == "bash -s":
+                starts.append(remote)
+                argv[-1] += " >/dev/null 2>&1; exit 255"
+            return argv
+
+        monkeypatch.setattr(LocalSsh, "ssh", drop_reply)
+        script = 'echo ran >> "$GPUBOX_JOBS/runs"; echo output; exit 75\n'
+        if collision:
+            with pytest.raises(gpubox.BoxLost):
+                box.start(script, job_id=job_id)
+        else:
+            LocalSsh.fail = ["down"]  # The first read fails too. Retry it, not the script.
+            recovered = box.start(script, job_id=job_id)
+            assert recovered.id == job_id
+            out = io.BytesIO()
+            assert recovered.wait(out) == 75 and out.getvalue() == b"output\n"
+            assert (LocalSsh.root / "10.0.0.1" / "runs").read_text() == "ran\n"
+        assert len(starts) == 1
+
+
 def test_a_launch_without_boxes_raises_with_how_it_went(world, tmp_path):
     world.behaviour.update({1: "bad_gpu", 2: "bad_gpu", 3: "bad_gpu"})
     with pytest.raises(gpubox.NoBoxes) as caught:

@@ -589,7 +589,8 @@ class Run:
         return state is not None and state.run == self.id and not state.closing
 
     def start(self, script: str, env: dict[str, str] | None = None, *, boxes=None,
-              timeout_min: float = 60, destroy_after: bool = False) -> list[Job]:  # fmt: skip
+              timeout_min: float = 60, destroy_after: bool = False,
+              reconnect_min: float = 10) -> list[Job]:  # fmt: skip
         """Start `script` on each box (`boxes`: their indices; default all), as one job id.
         If a box cannot start it, the error is raised with `.jobs`, the jobs that did start
         and carry on."""
@@ -605,6 +606,7 @@ class Run:
                         timeout_min=timeout_min,
                         destroy_after=destroy_after,
                         job_id=job_id,
+                        reconnect_min=reconnect_min,
                     )  # fmt: skip
                 )
             except GpuboxError as exc:
@@ -709,9 +711,11 @@ class Box:
         return jobs.run_remote(self.ssh_argv, jobs.LOAD_ENV + command, stdin, timeout=timeout)
 
     def start(self, script: str, env: dict[str, str] | None = None, *, timeout_min: float = 60,
-              destroy_after: bool = False, job_id: str | None = None) -> Job:  # fmt: skip
+              destroy_after: bool = False, job_id: str | None = None,
+              reconnect_min: float = 10) -> Job:  # fmt: skip
         """Start `script` on the box, detached, and return the job; raises `BoxLost` or
-        `InfraError` if the box did not start it."""
+        `InfraError` if the launch cannot be confirmed. After a lost SSH reply,
+        reconnect for up to `reconnect_min` minutes without resending the script."""
         job_id = job_id or jobs.new_job_id()
         run = self.run
         if destroy_after and not run.kind.self_destroy:
@@ -726,21 +730,39 @@ class Box:
         }  # fmt: skip
         timeout_s = 0 if not timeout_min else max(1, round(timeout_min * 60))
         try:
-            remote, stdin = jobs.start_command(
+            remote, stdin, confirm = jobs.start_command(
                 job_id, script, env, timeout_s=timeout_s, destroy_after=destroy_after,
                 spawn=self.run.kind.spawn,
             )  # fmt: skip
         except jobs.JobError as exc:
             raise ConfigError(str(exc)) from None
         rc, out, err = jobs.run_remote(self.ssh_argv, remote, stdin, timeout=120)
+        if rc == 255:
+            log(f"checking whether job {job_id} started on {self.name} after losing SSH")
+            deadline = time.monotonic() + 60 * reconnect_min
+            watch = self.watch()
+            while watch() is not False and run.live():
+                # Only this read is repeatable. A timeout does not mean the script
+                # failed to start, and another job on the box is not evidence.
+                check, reply, _ = jobs.run_remote(self.ssh_argv, confirm)
+                if check == 0 and reply.strip() == job_id:
+                    rc, out = check, reply
+                    break
+                left = deadline - time.monotonic()
+                if check != 255 or left <= 0:
+                    break
+                time.sleep(min(5, left))
+                if time.monotonic() >= deadline:
+                    break
+            if rc == 255:
+                raise self._lost(
+                    f"  job {job_id} may or may not have started on {self.name}: "
+                    f"`gpubox jobs --box {self.index}`",
+                    watch=watch,
+                )
         if rc == 0 and out.strip() == job_id:
             log(f"job {job_id} started on {self.name}")
             return Job(self, job_id)
-        if rc == 255:
-            raise self._lost(
-                f"  job {job_id} may or may not have started on {self.name}: "
-                f"`gpubox jobs --box {self.index}`"
-            )
         raise InfraError(
             f"could not start the job on {self.name} (exit {rc}): {err.strip()[-300:]}"
         )

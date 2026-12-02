@@ -420,7 +420,7 @@ def test_a_process_left_holding_stderr_does_not_hold_up_a_command(tmp_path, monk
 def test_the_batch_script_is_bash_and_a_job_is_started_by_it():
     script = sl.batch_script(EXPIRY)
     assert subprocess.run(["bash", "-n"], input=script.encode()).returncode == 0
-    remote, program = job.start_command(job.new_job_id(), "true\n", {}, spawn="runner")
+    remote, program, _ = job.start_command(job.new_job_id(), "true\n", {}, spawn="runner")
     assert '"$d/start"' in program and 'setsid bash "$d/wrapper"' not in program
     assert subprocess.run(["bash", "-n"], input=program.encode()).returncode == 0
 

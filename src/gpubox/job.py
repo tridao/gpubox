@@ -153,8 +153,8 @@ def start_command(
     timeout_s: int = 0,
     destroy_after: bool = False,
     spawn: str = "setsid",
-) -> tuple[str, str]:
-    """(remote command, its stdin) that starts a job. The script and the variables travel
+) -> tuple[str, str, str]:
+    """(start command, its stdin, read-only confirmation). The script and the variables travel
     on stdin, never on a command line. It prints the job id once the wrapper has started
     the script; if the wrapper does not, it removes the variables and fails.
 
@@ -182,12 +182,18 @@ def start_command(
         )
     else:
         raise JobError(f"unknown way to start a job: {spawn!r}")
+    # A caller can supply a job id that already exists. Its pid is evidence of
+    # this start only if this invocation won the exclusive mkdir.
+    claim = "launch-" + secrets.token_hex(16)
     program = (
-        LOAD_ENV + "\n"
+        # bash parses the entire group before executing it. EOF in a truncated
+        # upload cannot launch the wrapper with a partial timeout or arguments.
+        LOAD_ENV + "\n{\n"
         "set -eu\n"
         "umask 077\n"
         f'J={JOBS}; d="$J/{job_id}"\n'
-        'mkdir -p "$J" && mkdir "$d"\n'
+        'mkdir -p "$J"\nmkdir "$d"\n'
+        f': > "$d/{claim}"\n'
         + _heredoc('"$d/script"', script)
         + _heredoc('"$d/env"', env_lines(env))
         + _heredoc('"$d/wrapper"', wrapper())
@@ -195,10 +201,17 @@ def start_command(
         + launch
         + f'i=0; while [ ! -e "$d/pid" ] && [ "$i" -lt {START_WAIT * 10} ]; do '
         "sleep 0.1; i=$((i + 1)); done\n"
-        f'if [ -e "$d/pid" ]; then echo {job_id}; else rm -f "$d/env"; '
-        f"echo 'the job did not start ({hint})' >&2; exit 1; fi\n"
+        f'if [ -e "$d/pid" ]; then echo {job_id}; else rm -f "$d/{claim}" "$d/env"; '
+        f"echo 'the job did not start ({hint})' >&2; exit 1; fi\n}}\n"
     )
-    return "bash -s", program
+    confirm = (
+        LOAD_ENV + f'd={JOBS}/{job_id}; test -f "$d/{claim}" || exit 1\n'
+        # A runner can take 30 s to pick up the wrapper before its pid is published.
+        f'i=0; while [ ! -f "$d/pid" ] && [ "$i" -lt {(30 + START_WAIT) * 10} ]; do '
+        "sleep 0.1; i=$((i + 1)); done\n"
+        f'test -f "$d/pid" && test -f "$d/{claim}" && echo {job_id}'
+    )
+    return "bash -s", program, confirm
 
 
 # On the box: `follow DIR OFFSET MODE`, `list JOBS`, `latest JOBS` or `kill DIR`.

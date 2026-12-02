@@ -210,6 +210,12 @@ does. They are on no command line, here or on the box, and not in the
 provider's instance settings. The start reports success only once the wrapper
 has started the script; otherwise it deletes the file and fails.
 
+If SSH loses the start reply, the controller sends only a read. It checks
+for a fresh marker written after the exclusive job directory creation and
+the pid published by the wrapper. A directory left by a partial upload,
+or an older launch with the same job id, is not confirmation. The caller
+gets the original job handle or `BoxLost`; the script is never resent.
+
 The follower's status line counts only when it is whole and the follower
 exited cleanly: `exit 1` cut short may have been `exit 124`. A connection that
 brought output, or held for 30 s, ends an outage; `--reconnect-min` counts

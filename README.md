@@ -104,7 +104,9 @@ gpubox run --script train.sh --env WANDB_API_KEY --timeout-min 600
 `run` starts the script on the box in a session of its own and streams its
 output. The job does not depend on the connection: a dropped connection is
 picked up where it was (for up to `--reconnect-min`, 10), and Ctrl-C stops
-the streaming, not the job. `--detach` prints the job id and returns at once.
+the streaming, not the job. If the connection drops during launch, `run`
+checks whether that exact launch started, without sending the script twice.
+`--detach` prints the job id as soon as the start is confirmed.
 Then:
 
 ```bash

@@ -389,6 +389,7 @@ def cmd_run(args) -> int:
                     timeout_min=args.timeout_min,
                     destroy_after=args.destroy_after,
                     job_id=job_id,
+                    reconnect_min=args.reconnect_min,
                 )  # fmt: skip
             )
         except InfraError as exc:  # our own mistakes (ConfigError, StateError) end it at once

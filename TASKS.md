@@ -35,6 +35,9 @@ close the gaps found when comparing the two. Work them in order; each is one or 
 
 ## 4. Detached jobs; ssh in [R] (reviewed; checked on real boxes)
 
+- [x] Confirm a lost launch reply by reading the same launch's marker and pid;
+  never replay a script to resolve an uncertain start.
+
 - [x] The container's environment (Docker `ENV`, Vast's variables) is saved by the bootstrap
   and loaded by every gpubox command on the box and by login shells, so `ssh` sees the
   image's `PATH`.

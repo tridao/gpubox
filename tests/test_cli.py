@@ -740,8 +740,9 @@ def test_an_instance_that_no_longer_exists_blames_nobody(world, tmp_path, monkey
 def test_lost_ssh_to_a_running_box_blames_nobody(world, tmp_path, monkeypatch):
     _, run = world
     assert run(UP) == 0
-    fake_ssh(monkeypatch, rc=255)
-    assert run(script(tmp_path)) == cli.EXIT_INFRA
+    calls = fake_ssh(monkeypatch, rc=255)
+    assert run([*script(tmp_path), "--reconnect-min", "0"]) == cli.EXIT_INFRA
+    assert [argv[-1] == "bash -s" for argv, _ in calls] == [True, False]
     assert observations(tmp_path) == [("healthy", None)]
 
 
@@ -754,7 +755,7 @@ def test_lost_ssh_with_the_provider_unreachable_blames_nobody(world, tmp_path, m
         raise v.VastError(503, "unavailable")
 
     monkeypatch.setattr(vast, "instance", outage)
-    assert run(script(tmp_path)) == cli.EXIT_INFRA
+    assert run([*script(tmp_path), "--reconnect-min", "0"]) == cli.EXIT_INFRA
     assert observations(tmp_path) == [("healthy", None)]
 
 
@@ -769,7 +770,7 @@ def test_only_a_terminal_provider_status_counts_as_died(
     assert run(UP) == 0
     fake_ssh(monkeypatch, rc=255)
     monkeypatch.setattr(vast, "instance", lambda iid, **kw: {"id": iid, "actual_status": status})
-    assert run(script(tmp_path)) == cli.EXIT_INFRA
+    assert run([*script(tmp_path), "--reconnect-min", "0"]) == cli.EXIT_INFRA
     assert (("died_after_admission", "died") in observations(tmp_path)) is blamed
 
 
@@ -1210,6 +1211,7 @@ def test_a_start_that_the_box_cannot_carry_out_leaves_no_secrets(
     monkeypatch.setenv("TOKEN", "s3cr3t")
     assert run([*job_script(tmp_path, "true\n"), "--env", "TOKEN"]) == cli.EXIT_INFRA
     assert not (the_job(tmp_path) / "env").exists()
+    assert not list(the_job(tmp_path).glob("launch-*"))
 
 
 def test_a_long_line_on_one_of_several_boxes_is_shown_in_pieces(capsys):

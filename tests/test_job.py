@@ -69,9 +69,21 @@ def test_variables_are_sourced_back_as_given(tmp_path):
 
 
 def test_the_start_puts_nothing_of_the_job_on_the_command_line():
-    remote, stdin = job.start_command("20261123-000000-000-abcd", "echo SCRIPT\n", {"T": "SECRET"})
+    remote, stdin, confirm = job.start_command(
+        "20261123-000000-000-abcd", "echo SCRIPT\n", {"T": "SECRET"}
+    )
     assert remote == "bash -s"
     assert "SECRET" in stdin and "SCRIPT" in stdin
+    assert "SECRET" not in confirm and "SCRIPT" not in confirm
+
+
+def test_truncated_start_upload_runs_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("GPUBOX_JOBS", str(tmp_path))
+    job_id = job.new_job_id()
+    _, program, _ = job.start_command(job_id, "true\n", {}, timeout_s=3600)
+    cut = program.index("3600 0 </dev/null") + 2
+    subprocess.run(["bash", "-s"], input=program[:cut].encode(), capture_output=True)
+    assert not (tmp_path / job_id).exists()
 
 
 def test_variables_come_from_files_then_the_command_line(tmp_path):
