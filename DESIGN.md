@@ -28,10 +28,11 @@ lease that ends it without help.
 1. Search offers. Drop excluded countries, offers above the price cap,
    offers that cannot cover the lease and recently failed machines; take
    the cheapest first, one machine per host.
-2. Rent up to `--count + --spare` boxes at once (2 by default). Each has to
-   boot, answer SSH and pass the health gate. One that fails is destroyed and
-   replaced, up to `--max-attempts` rentals (`2 * count + 4`, so 6 for one
-   box; an offer that was already gone does not count).
+2. Race up to `--count + --spare` boxes (2 by default; Vast starts one per
+   poll). Each has to boot, answer SSH and pass the health gate. One that
+   fails is destroyed and replaced, up to `--max-attempts` rentals
+   (`2 * count + 4`, so 6 for one box; an offer that was already gone does
+   not count).
 3. Once `--count` boxes are through the gate, they are the winners. The
    others are destroyed. A launch that cannot get that many destroys the
    healthy ones too: all or nothing, since a job split over N boxes cannot
@@ -296,6 +297,11 @@ a later listing can supply a missing ID by tag. Closing the run records known
 rentals as gone, but cannot turn an unknown into a refusal. The file and its
 parent directory are synced before a write returns. Tag-only cleanup cannot
 reconstruct a receipt from an empty listing.
+
+Each Vast launch sends at most one create per poll. This spaces out spare
+requests and replacements for refused offers without blocking health checks
+or making a refusal count against the rental budget. It does not coordinate
+separate launches on the same account.
 
 On Vast, a 429 with the provider's [documented throttle message](https://docs.vast.ai/api-reference/rate-limits-and-errors)
 is an explicit refusal. The create endpoint also returns this message in a JSON

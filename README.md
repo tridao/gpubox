@@ -52,6 +52,10 @@ hours of remaining lifetime. Pass the same `--ttl-min` to `gpubox search` to
 preview those offers without renting. `renew` moves gpubox's cleanup timer,
 not Vast's contract end time.
 
+On Vast, each `up` sends at most one create request per poll (five seconds
+by default), including spares and replacements for refused offers. Separate
+launches do not share a rate limit.
+
 `--gpu` names a GPU model the same way on every provider, whatever the
 provider calls it: `H100` is any H100, `H100-SXM`, `H100-PCIe` and `H100-NVL`
 one form of it (a different chip: other SMs, clocks, power and NVLink), and a

@@ -23,6 +23,7 @@ Each provider class (base.py describes the calls) also says, as class attributes
     observes_machines its machine ids mean the same machine from run to run, so the
                       blocklist and the reputation store apply
     default_spare     boxes raced beyond the count unless asked otherwise
+    creates_per_poll  optional positive limit on create requests per launch poll (absent: no limit)
     features          what of a Spec beyond the hardware it honours (FEATURES)
     requires          which of those it cannot do without ("image", "price_cap")
     renewable         its lease can be moved: `relabel` works (else `renew` is refused)

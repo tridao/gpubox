@@ -483,6 +483,7 @@ class VastProvider:
     self_destroy = True  # with the container's own key (bootstrap_script)
     lease = "box"
     observes_machines = True
+    creates_per_poll = 1
     default_spare = 1
     renewable = True  # its lease can be moved (relabel)
     requires = frozenset({"image", "price_cap"})

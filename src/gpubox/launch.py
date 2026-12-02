@@ -762,13 +762,16 @@ class Launch:
 
     def _rent(self, offers: collections.deque, deadline: float) -> None:
         spec, state = self.spec, self.state
+        remaining = getattr(self.provider, "creates_per_poll", len(offers))
         while (
             sum(a.holds_slot for a in self.attempts.values()) < self.policy.max_live
             and self._sent() < self.policy.attempts
+            and remaining > 0
             and offers
             and time.monotonic() < deadline
         ):
             o = offers.popleft()
+            remaining -= 1  # every request counts, even one that rents nothing
             seq = len(self.attempts) + 1
             a = Attempt(
                 seq=seq,

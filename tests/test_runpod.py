@@ -338,6 +338,9 @@ def test_a_launch_falls_back_to_secure_when_community_has_no_direct_ssh(tmp_path
 def test_down_terminates_by_id_and_by_tag_with_string_ids(tmp_path):
     run, p, api, state = launch(tmp_path)
     run.run({})
+    # Without a provider rate limit, both creates precede the first status lookup.
+    pod_calls = [(m, path) for m, path, *_ in api.calls if path.startswith("pods")]
+    assert pod_calls[:2] == [("POST", "pods"), ("POST", "pods")]
     offer = {"id": "x", "_gpu": "NVIDIA GeForce RTX 4090", "_dc": "US-TX-3", "_cloud": "SECURE"}
     stray = p.create(offer, SPEC, make_tag(RUN_ID, 9, EXPIRY), "k", EXPIRY)
     other = p.create(offer, SPEC, make_tag("dev.other.0123456789ab", 1, EXPIRY), "k", EXPIRY)

@@ -206,8 +206,35 @@ def test_stale_offer_is_skipped_without_blame(tmp_path):
     only_winner_left(result, vast, state)
 
 
+def test_vast_paces_refusals_and_spares(tmp_path, monkeypatch):
+    launch, vast, state = start(
+        tmp_path,
+        {1: "stale", 2: "stale", 3: "ok", 4: "ok"},
+        spare=1,
+        max_attempts=2,
+        poll=5,
+        overall_timeout=90,
+        startup_timeout=60,
+    )
+    now = 0
+
+    def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+    monkeypatch.setattr(time, "sleep", sleep)
+    calls = []
+    vast.hooks["create"] = lambda machine: calls.append((machine, now))
+    result = launch.run({})
+    assert calls == [(1, 0), (2, 5), (3, 10), (4, 15)]
+    assert [a.state for a in result.attempts] == ["refused", "refused", "rented", "rented"]
+    only_winner_left(result, vast, state)
+
+
 def test_throttled_offer_survives_until_the_create_endpoint_recovers(tmp_path, monkeypatch):
     launch, vast, state = start(tmp_path, {1: "ok", 2: "ok"}, spare=0, max_attempts=1)
+    launch.provider.creates_per_poll = 8  # explicit throttling works even without pacing
     create, sleep = vast.create, time.sleep
     polls, calls = [], []
 
@@ -268,6 +295,7 @@ def test_the_window_is_checked_again_before_each_request(tmp_path):
     # The first create of the pass takes until after the cut-off. The second
     # is not sent, although the pass began in time.
     launch, vast, state = start(tmp_path, {1: "hold", 2: "hold"}, overall_timeout=0.2)
+    launch.provider.creates_per_poll = 2
     at_call(vast, "create", 1, lambda: time.sleep(0.3))
     result = launch.run({})
     assert result.winner is None and vast.creates == 1 and vast.ours() == []
@@ -305,13 +333,19 @@ def test_a_host_that_cannot_pull_the_image_is_replaced(tmp_path):
     only_winner_left(result, vast, state)
 
 
-def test_an_image_whose_sshd_refuses_our_key_fails_fast_not_at_the_startup_timeout(tmp_path):
+@pytest.mark.parametrize("per_poll,creates", [(1, 3), (2, 2)])
+def test_an_image_whose_sshd_refuses_our_key_fails_fast_not_at_the_startup_timeout(
+    tmp_path, per_poll, creates
+):
     # Seen live: both boxes "running" and refusing the key for ten minutes each.
     launch, vast, state = start(tmp_path, dict.fromkeys(range(1, 6), "nokey"), startup_timeout=60)
+    # With staggered starts the first failed host is replaced before the second
+    # answers. In both schedules the second independent refusal ends the race.
+    launch.provider.creates_per_poll = per_poll
     t0 = time.monotonic()
     with pytest.raises(L.ConfigError, match="refuses the run's key"):
         launch.run({})
-    assert time.monotonic() - t0 < 5 and vast.creates == 2 and vast.ours() == []
+    assert time.monotonic() - t0 < 5 and vast.creates == creates and vast.ours() == []
 
 
 def test_one_box_that_refuses_our_key_is_replaced_and_nobody_is_blamed(tmp_path):
@@ -385,7 +419,9 @@ def test_a_failed_box_whose_delete_is_not_confirmed_keeps_its_slot(tmp_path):
 
 def test_the_cheaper_of_two_boxes_healthy_in_the_same_pass_wins(tmp_path):
     # Rented second, because it was only let back in from the blocklist, but cheaper.
-    vast = FakeVast({1: "ok", 2: "ok"}, offers=[offer(1, dph=1.2), offer(2, dph=1.0)])
+    vast = FakeVast({1: "hold", 2: "hold"}, offers=[offer(1, dph=1.2), offer(2, dph=1.0)])
+    # Creates are staggered. Release both gates in the same pass to exercise the tie.
+    vast.hooks["gate_poll"] = lambda _: setattr(vast, "release", len(vast.gate_started) == 2)
     launch, vast, state = start(tmp_path, None, vast=vast)
     soft = {"until": time.time() + 60, "class": "soft", "reason": "busy_gpu"}
     result = launch.run({2: soft})
