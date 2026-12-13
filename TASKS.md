@@ -188,3 +188,8 @@ Providers to add, in this order.
 
 - [x] Filter Vast offers by the requested lease, and skip any whose end date
   is missing or too early. Let `search --ttl-min` preview the same filter.
+
+## 15. Vast image pulls
+
+- [x] Include mainland China by default and use `mirror.gcr.io` there for public Docker
+  Hub pulls. Keep explicit country exclusions and authenticated pulls intact.

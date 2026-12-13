@@ -227,7 +227,8 @@ class Verda:
         }  # fmt: skip
         tiers = [False, True] if spec.interruptible else [False]
         stock = {spot: self._available(spot) for spot in tiers}
-        skip = {c.upper() for c in spec.exclude_countries}
+        excluded = ("CN",) if spec.exclude_countries is None else spec.exclude_countries
+        skip = {c.upper() for c in excluded}
         cap = spec.max_dph_per_gpu * n + 1e-9
         found = []
         for t in types:
@@ -255,7 +256,7 @@ class Verda:
                 if not isinstance(loc, str):
                     continue
                 cc = country.get(loc) if isinstance(country.get(loc), str) else ""
-                if spec.exclude_countries and (not cc or cc.upper() in skip):
+                if skip and (not cc or cc.upper() in skip):
                     continue  # a country not stated is not known to be allowed
                 for spot in tiers:
                     price = number(lp.get("spot_price" if spot else "price_per_hour"))

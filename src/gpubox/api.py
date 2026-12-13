@@ -324,9 +324,7 @@ def up(
             f"a lease of {spec.ttl_min} min (--ttl-min) leaves nothing after a launch of up to "
             f"{policy.overall_timeout:g}s; it must cover that plus {policy.min_lease:g}s"
         )
-    countries_given = tuple(spec.exclude_countries) != Spec.__dataclass_fields__[
-        "exclude_countries"].default  # fmt: skip
-    providers.check_spec(kind, spec, ssh_config=ssh_config, countries_given=countries_given)
+    providers.check_spec(kind, spec, ssh_config=ssh_config)
     _note_unknown_models(spec)
     provider = s.named_provider()
     begun: list[str] = []  # the run id, once its state is begun: from then on, it is ours

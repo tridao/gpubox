@@ -82,16 +82,15 @@ def options_of(meta: dict) -> dict:
     return dict(meta.get("options") or meta.get("slurm") or {})  # "slurm": an older name
 
 
-def check_spec(k, spec, *, ssh_config: bool = False, countries_given: bool = False) -> None:
+def check_spec(k, spec, *, ssh_config: bool = False) -> None:
     """Refuse what this provider cannot do, and insist on what it needs, before anything
-    is rented. `countries_given`: the caller chose countries to skip (the default, CN,
-    means nothing to a provider that has no such choice)."""
+    is rented."""
     asked = {
         "image": bool(spec.image),
         "price_cap": bool(spec.max_dph_per_gpu),
         "interruptible": spec.interruptible,
         "registry_login": spec.registry_user is not None,
-        "exclude_country": countries_given,
+        "exclude_country": spec.exclude_countries is not None,
         "ssh_config": ssh_config,
     }
     refused = [FEATURES[f] for f, on in asked.items() if on and f not in k.features]

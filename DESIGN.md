@@ -411,8 +411,13 @@ On Vast, November 2026. Small samples, one day.
   69 s, 90th percentile 226 s; 46 of 50 running within 300 s. Outside
   mainland China, location made no visible difference. Advertised bandwidth
   only mattered below about 500 Mbps.
-- **Mainland China**: median 250 s, and 2 of 6 hosts never finished. Hence
-  the default `--exclude-country CN`.
+- **Mainland China**: median 250 s, and 2 of 6 hosts never finished pulling
+  from Docker Hub. Vast now includes those offers by default. At create time
+  only, a mainland offer pulls an unauthenticated Docker Hub image through
+  `mirror.gcr.io`. A launch can race it against a direct pull of the same
+  image elsewhere. The requested image in the run metadata does not change.
+  A mirror miss or a host that forbids external registries fails that attempt,
+  not the image: even two cache misses cannot rule out a direct pull.
 - **Racing** (resampling those 50 hosts): the first of two is running after
   72 s on average (90th percentile 107 s), against 130 s (278 s) for one.
 - **A 4 GB image** (6 hosts): 80 to 350 s where the pull finished; two

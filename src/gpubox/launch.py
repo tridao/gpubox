@@ -83,9 +83,8 @@ class Spec:
     gate_script: str | None = None
     gate_timeout: float = 600
     ttl_min: int = 90
-    # Hosts in mainland China took a median of 250 s to load the CI image against 65 s
-    # elsewhere, and 2 of 6 never did (DESIGN.md, section 10).
-    exclude_countries: tuple[str, ...] = ("CN",)
+    # None uses the provider default; () explicitly excludes no countries.
+    exclude_countries: tuple[str, ...] | None = None
     # A private image: the registry's user and a (read-only) token. Vast and the
     # host's docker daemon see both; the token is kept out of the repr.
     registry_user: str | None = None
@@ -667,6 +666,9 @@ class Launch:
             said = f"image {spec.image!r} cannot be pulled: {a.msg[:200]}"
             self._fail(a, None, said)
             return said
+        if view.problem == "pull":
+            self._fail(a, None, f"image pull failed on this host: {a.msg[:200]}")
+            return None
         if view.problem == "machine":
             self._fail(a, "runtime_error", a.msg[:200])
             return None

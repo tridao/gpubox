@@ -460,9 +460,14 @@ run, and `observations.jsonl`.
 - **Blocklist.** A machine that failed in a launch that succeeded is skipped for 2 hours to 14 days, depending on why
   (`observations.jsonl`; cache it between CI runs). A launch that failed
   blames nobody.
-- **Defaults from measurement.** Hosts in mainland China are skipped
-  (`--exclude-country`, default `CN`; `none` to skip none). A box whose
-  loading status has not changed for `--stall-timeout` (300 s) is replaced.
+- **Countries.** Vast includes all countries by default. On mainland China
+  (`CN`) hosts it pulls public Docker Hub images through `mirror.gcr.io`.
+  Other registries and pulls with `--registry-user` go directly to the
+  requested registry. Use `--exclude-country CN` to skip mainland hosts.
+  Lium and Verda still exclude `CN` by default; `--exclude-country none`
+  clears the default.
+- **Stalls.** A box whose loading status has not changed for `--stall-timeout`
+  (300 s) is replaced.
 
 ## What it promises, and what it does not
 

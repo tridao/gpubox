@@ -506,9 +506,8 @@ def _fit(x, spec, horizon: float) -> dict | None:
         return None
     loc = x.get("location") if isinstance(x.get("location"), dict) else {}
     country = loc.get("country_code") if isinstance(loc.get("country_code"), str) else ""
-    if spec.exclude_countries and (
-        not country or country.upper() in {c.upper() for c in spec.exclude_countries}
-    ):
+    excluded = ("CN",) if spec.exclude_countries is None else spec.exclude_countries
+    if excluded and (not country or country.upper() in {c.upper() for c in excluded}):
         return None
     # CPUs, memory (less what the node keeps back) and disk go with the share of GPUs.
     share = n / total

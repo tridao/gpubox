@@ -304,6 +304,19 @@ def test_the_window_is_checked_again_before_each_request(tmp_path):
 # -------------------------------------------------------------- image errors
 
 
+def test_vast_mirror_misses_do_not_rule_out_the_original_image(tmp_path):
+    launch, vast, state = start(tmp_path, {1: "image", 2: "image", 3: "ok"}, spare=0)
+    for o in vast._offers[:2]:
+        o["geolocation"] = "Anhui, CN"
+    result = launch.run({})
+    assert result.winner.machine_id == 3
+    only_winner_left(result, vast, state)
+    mirror = "mirror.gcr.io/library/img"
+    assert [p["image"] for p in vast.payloads] == [mirror, mirror, "img"]
+    assert state.meta["image"] == SPEC.image == "img"
+    assert observed(result) == {(3, "healthy", None)}
+
+
 def test_an_image_that_no_host_can_pull_is_a_configuration_error_after_two_hosts(tmp_path):
     launch, vast, state = start(tmp_path, dict.fromkeys(range(1, 6), "image"))
     with pytest.raises(L.ConfigError, match="cannot be pulled"):

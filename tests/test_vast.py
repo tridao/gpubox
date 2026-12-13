@@ -713,6 +713,43 @@ def test_the_registry_is_read_from_the_image_as_docker_reads_it(image, registry)
     assert v.registry_of(image) == registry
 
 
+@pytest.mark.parametrize(
+    "image,expected",
+    [
+        ("python:3.12-slim", "mirror.gcr.io/library/python:3.12-slim"),
+        ("docker.io/ubuntu", "mirror.gcr.io/library/ubuntu"),
+        ("docker.io/library/ubuntu:24.04", "mirror.gcr.io/library/ubuntu:24.04"),
+        ("org/img:1", "mirror.gcr.io/org/img:1"),
+        ("docker.io/org/img:1", "mirror.gcr.io/org/img:1"),
+        ("index.docker.io/org/img@sha256:abc", "mirror.gcr.io/org/img@sha256:abc"),
+        ("registry-1.docker.io/org/img", "mirror.gcr.io/org/img"),
+        ("mirror.gcr.io/org/img", "mirror.gcr.io/org/img"),
+        ("ghcr.io/org/img:1", "ghcr.io/org/img:1"),
+        ("localhost:5000/img", "localhost:5000/img"),
+    ],
+)
+def test_vast_mirrors_only_public_hub_images_in_china(image, expected):
+    spec = Spec(image=image, gpus=SPEC.gpus, max_dph_per_gpu=1)
+    assert v.pull_image(spec, {"geolocation": "China, cn"}) == expected
+    for location in ("Hong Kong, HK", "Taiwan, TW", None):
+        assert v.pull_image(spec, {"geolocation": location}) == image
+
+
+def test_vast_never_sends_a_hub_login_to_the_mirror(wire):
+    spec = Spec(image="org/img", gpus=SPEC.gpus, max_dph_per_gpu=1,
+                registry_user="bot", registry_token="example")  # fmt: skip
+    w = wire({"success": True, "new_contract": 9})
+    provider = v.VastProvider(v.Vast("k"))
+    provider.create({"id": 1, "geolocation": "CN"}, spec, "L", "key", 1795400000)
+    body = json.loads(w.requests[0][2])
+    assert body["image"] == "org/img" and body["image_login"] == "-u bot -p example docker.io"
+
+
+def test_vast_external_registry_denial_is_a_local_pull_failure():
+    msg = "[ERROR] 外部镜像源未获授权，请从本机房镜像机提供或预先导入此镜像"
+    assert v.VastProvider(None).view({"status_msg": msg}).problem == "pull"
+
+
 def test_a_private_image_sends_its_login_and_a_public_one_sends_none():
     spec = Spec(image="ghcr.io/org/img:1", gpus=("RTX 5090",), max_dph_per_gpu=1)
     assert "image_login" not in v.create_payload(spec, "L", "ssh-ed25519 K", 1795400000)

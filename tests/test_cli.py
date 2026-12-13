@@ -255,18 +255,28 @@ def test_the_run_id_is_published_before_anything_is_rented(world, tmp_path, monk
     assert seen and all("run_id=quack-ci.77-1." in text for text in seen)
 
 
-def test_hosts_in_china_are_skipped_unless_asked_for(world):
+def test_vast_includes_china_unless_excluded(world, capsys):
     vast, run = world
     vast._offers[0]["geolocation"] = "Anhui, CN"  # machine 1, the cheapest
     vast._offers[1]["geolocation"] = "Texas, US"
+    search = ["search", "--gpu", "RTX 5090", "--max-dph-per-gpu", "1.25"]
+    assert run(search) == 0
+    assert "Anhui, CN" in capsys.readouterr().out
+    assert run([*search, "--exclude-country", "cn"]) == 0
+    assert "Anhui, CN" not in capsys.readouterr().out
     assert run([*UP, "--spare", "0"]) == 0
-    assert vast.names("create") == [("create", 2)]
+    assert vast.names("create") == [("create", 1)]
+    assert vast.payloads[-1]["image"] == "mirror.gcr.io/library/img"
+    assert run(["down"]) == 0
+    assert run([*UP, "--spare", "0", "--exclude-country", "CN"]) == 0
+    assert vast.names("create")[-1] == ("create", 2)
+    assert vast.payloads[-1]["image"] == "img"
     assert run(["down"]) == 0
     assert run([*UP, "--spare", "0", "--exclude-country", "none"]) == 0
     assert vast.names("create")[-1] == ("create", 1)
     assert run(["down"]) == 0
     assert run([*UP, "--exclude-country", "us", "--exclude-country", "CN"]) == cli.EXIT_INFRA
-    assert len(vast.names("create")) == 2  # nothing left to rent
+    assert len(vast.names("create")) == 3  # nothing left to rent
     assert run(["down"]) == 0
     assert run([*UP, "--exclude-country", "China"]) == cli.EXIT_CONFIG
 

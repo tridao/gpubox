@@ -236,10 +236,10 @@ def gate_script(args) -> str | None:
         raise ConfigError(f"cannot read --gate-script {path}: {exc}") from None
 
 
-def countries(args) -> tuple[str, ...]:
-    """The country codes to skip: CN unless --exclude-country says otherwise ("none": skip none)."""
-    given = args.exclude_country if args.exclude_country is not None else ["CN"]
-    codes = tuple(c.upper() for c in given if c.lower() != "none")
+def countries(args) -> tuple[str, ...] | None:
+    if args.exclude_country is None:
+        return None
+    codes = tuple(c.upper() for c in args.exclude_country if c.lower() != "none")
     for code in codes:
         if not re.fullmatch(r"[A-Z]{2}", code):
             raise ConfigError(
@@ -635,7 +635,8 @@ def main(argv=None) -> int:
             "--exclude-country",
             action="append",
             metavar="CC",
-            help="skip hosts in this country (repeatable); default CN; 'none' to skip none",
+            help="skip hosts in this country (repeatable); 'none' to skip none "
+            "(default: none on Vast, CN on Lium and Verda)",
         )
         state_args(s)
 

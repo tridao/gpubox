@@ -104,6 +104,7 @@ class View:
     status    the provider's own word for its state, for messages
     msg       what the provider says about it (a status message, a queue reason)
     problem   None; "image": the image cannot be had (two hosts settle it);
+              "pull": a local registry or mirror failure, not evidence against the image;
               "machine": the machine is at fault; "config": our request can never
               be satisfied, so the launch stops
     endpoint  where SSH reaches it, once running: (host, port) on Vast,

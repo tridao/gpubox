@@ -369,9 +369,12 @@ def registry_of(image: str) -> str:
     return "docker.io"
 
 
-def create_payload(spec, label: str, pubkey: str, expiry: int, bid: float | None = None) -> dict:
+def create_payload(
+    spec, label: str, pubkey: str, expiry: int, *, offer: dict | None = None
+) -> dict:
+    offer = offer or {}
     payload = {
-        "image": spec.image,
+        "image": pull_image(spec, offer),
         "disk": spec.disk_gb,
         "label": label,
         "target_state": "running",
@@ -383,6 +386,7 @@ def create_payload(spec, label: str, pubkey: str, expiry: int, bid: float | None
         "args": ["-c", bootstrap_script(pubkey, expiry)],
     }
     if spec.interruptible:
+        bid = offer.get("_bid")
         if bid is None:
             raise ValueError("an interruptible box needs a bid")
         payload["price"] = bid  # $/hr for the machine, the disk not included
@@ -400,6 +404,20 @@ def country_of(offer: dict) -> str | None:
         return None
     code = geo.rsplit(",", 1)[-1].strip().upper()
     return code if len(code) == 2 and code.isalpha() else None
+
+
+def pull_image(spec, offer: dict) -> str:
+    """Use Google's public Docker Hub cache on mainland hosts, never for a login."""
+    image = spec.image
+    if country_of(offer) != "CN" or spec.registry_user is not None:
+        return image
+    registry = registry_of(image)
+    if registry not in ("docker.io", "index.docker.io", "registry-1.docker.io"):
+        return image
+    path = image.removeprefix(registry + "/")
+    if "/" not in path:  # official images, e.g. python:3.12-slim
+        path = "library/" + path
+    return "mirror.gcr.io/" + path
 
 
 def in_allowed_country(offers: list[dict], excluded) -> list[dict]:
@@ -464,7 +482,7 @@ def candidates(vast, spec, blocked: dict[int, dict], want: int):
     # on trust, since what comes back is what gets rented.
     cap = spec.max_dph_per_gpu * spec.num_gpus + 1e-9
     found = sorted((o for o in found if o["dph_total"] <= cap), key=lambda o: o["dph_total"])
-    allowed = in_allowed_country(found, spec.exclude_countries)
+    allowed = in_allowed_country(found, spec.exclude_countries or ())
     return pol.select_offers(allowed, blocked, want), found, allowed
 
 
@@ -496,6 +514,7 @@ class VastProvider:
 
     def __init__(self, client):
         self.client = client
+        self._mirrored: set[int] = set()
 
     @classmethod
     def from_options(cls, options: dict, key: str) -> VastProvider:
@@ -520,15 +539,23 @@ class VastProvider:
 
     def create(self, offer: dict, spec, label: str, pubkey: str, expiry: int, avoid=()) -> int:
         # `avoid` is for providers that choose the machine themselves; here the offer is one.
-        payload = create_payload(spec, label, pubkey, expiry, bid=offer.get("_bid"))
-        return self.client.create(offer["id"], payload)
+        payload = create_payload(spec, label, pubkey, expiry, offer=offer)
+        iid = self.client.create(offer["id"], payload)
+        if payload["image"] != spec.image:
+            self._mirrored.add(iid)
+        return iid
 
     def view(self, row: dict) -> prov.View:
         status = str(row.get("actual_status") or "none")
         msg = str(row.get("status_msg") or "")
         state = {"running": "running", "exited": "exited"}.get(status, "loading")
         endpoint = endpoint_of(row) if state == "running" else None
-        return prov.View(state, status, msg, classify_status(msg), endpoint)
+        problem = classify_status(msg)
+        # A cache miss or a datacenter that forbids external registries says
+        # nothing about whether the original image can be pulled elsewhere.
+        if (problem == "image" and row.get("id") in self._mirrored) or "外部镜像源未获授权" in msg:
+            problem = "pull"
+        return prov.View(state, status, msg, problem, endpoint)
 
     def instance(self, instance_id: int, **call):
         return self.client.instance(instance_id, **call)
@@ -555,4 +582,5 @@ class VastProvider:
         return "Or destroy them at https://cloud.vast.ai/instances/ (their labels start with the run id)"
 
     def describe(self, a) -> str:
-        return f"${a.dph:.2f}/hr, host {a.host_id}, {a.geo}"
+        mirror = ", via mirror.gcr.io" if a.instance_id in self._mirrored else ""
+        return f"${a.dph:.2f}/hr, host {a.host_id}, {a.geo}{mirror}"
