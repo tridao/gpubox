@@ -345,7 +345,20 @@ directories share these files, so they are changed under a lock of their own.
 ## 8. Health gate and blocklist
 
 The gate runs on the box with the image's own Python: GPU count, model and
-VRAM; required URLs reachable; the GPU idle before our first CUDA context.
+VRAM; required URLs reachable; the GPU idle. The idle check takes three
+samples two seconds apart. Any GPU above 20% utilization or 512 MiB used
+fails the box, with one retry for a specific driver issue.
+
+[NVIDIA 5446845](https://forums.developer.nvidia.com/t/381452/4): a CUDA
+process that died abnormally can leave utilization stuck at 100%. If every
+busy card is an RTX 5090 at 100% in all three samples, no card uses more
+than 8 MiB and `nvidia-smi` lists no compute processes, a child retains
+and releases a CUDA primary context on just those cards, identified by PCI
+bus ID. This uses the driver directly, not PyTorch, and neither launches a
+kernel nor resets a GPU. Only a clean exit followed by a two-second cooldown
+and a fresh passing idle check clears the rejection. A missing driver or
+failed probe leaves the `busy_gpu` verdict in place.
+
 Where the image has a CUDA build of PyTorch, also: CUDA initialises, and per
 GPU a matmul checked against the CPU and 80% of free VRAM allocated and
 filled. Without PyTorch, or with a CPU-only build, those are skipped: that

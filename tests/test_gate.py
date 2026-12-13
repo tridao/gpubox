@@ -314,7 +314,7 @@ WANT = {
 }
 
 
-def real_gate(tmp_path, torch_source=None, want=WANT, driver_cuda="12.8", smi=None):
+def real_gate(tmp_path, torch_source=None, want=WANT, driver_cuda="12.8", smi=None, cuda=None):
     """Run the real gate script against a stand-in nvidia-smi and, if given, a stand-in
     PyTorch package; the interpreter's own packages are out of reach (-S)."""
     bin_dir, lib = tmp_path / "bin", tmp_path / "lib"
@@ -322,6 +322,8 @@ def real_gate(tmp_path, torch_source=None, want=WANT, driver_cuda="12.8", smi=No
     lib.mkdir()
     (bin_dir / "nvidia-smi").write_text(smi or SMI)
     (bin_dir / "nvidia-smi").chmod(0o755)
+    if cuda is not None:
+        (lib / "ctypes.py").write_text(cuda)
     if torch_source is not None:
         (lib / "torch").mkdir()
         (lib / "torch" / "__init__.py").write_text(torch_source)
@@ -400,6 +402,76 @@ def test_a_pytorch_that_is_missing_a_part_is_not_taken_for_no_pytorch(tmp_path):
 def test_the_nvidia_smi_checks_run_whatever_pytorch_there_is(tmp_path):
     ok, reason, detail, _ = real_gate(tmp_path, want={**WANT, "gpus": ["H100", "A100"]})
     assert (ok, reason) == (False, "wrong_hardware")
+
+
+# Run the real child, recording the PCI IDs it touches instead of needing a GPU.
+FAKE_CUDA = """
+from pathlib import Path
+from types import SimpleNamespace
+c_int = c_void_p = SimpleNamespace
+def byref(x): return x
+def record(op, dev):
+    with Path(__file__).with_name('calls').open('a') as f:
+        print(op, dev.bus, file=f)
+class CDLL:
+    def __init__(self, name): assert name == 'libcuda.so.1'
+    def cuInit(self, flags): return 0
+    def cuDeviceGetByPCIBusId(self, dev, bus):
+        dev.bus = bus.decode()
+        return 0
+    def cuDevicePrimaryCtxRetain(self, ctx, dev):
+        record('retain', dev)
+        return 0
+    def cuDevicePrimaryCtxRelease_v2(self, dev):
+        record('release', dev)
+        return release_rc
+"""
+
+
+def idle_smi(first="100 100 100", after="0 0 0", peer=0, used=2, model="5090", apps=""):
+    # Inventory, three idle samples, then three more if the CUDA child succeeded.
+    return f"""#!/bin/sh
+cd "$(dirname "$0")/.."
+case "$*" in *--query-compute-apps=pid*) echo '{apps}'; exit 0;; esac
+echo sample >> samples
+set -- 0 {first} {after}
+shift $(( $(wc -l < samples) - 1 ))
+echo "3, RTX 5090, 32607, 1, {peer}, 18, 595.91.07, 00000000:CD:00.0"
+echo "6, RTX {model}, 32607, {used}, $1, 100, 595.91.07, 00000000:AB:00.0"
+"""
+
+
+@pytest.mark.parametrize(
+    "smi, release_rc, retry, ok",
+    [
+        ({}, 0, True, True),
+        ({"after": "100 100 100"}, 0, True, False),
+        ({"after": "0 0 21"}, 0, True, False),
+        ({}, 1, True, False),
+        ({"first": "0 100 0"}, 0, False, False),
+        ({"used": 9}, 0, False, False),
+        ({"used": 513}, 0, False, False),
+        ({"apps": "1234"}, 0, False, False),
+        ({"model": "4090"}, 0, False, False),
+        ({"peer": 40}, 0, False, False),
+    ],
+)
+def test_stuck_5090(tmp_path, monkeypatch, smi, release_rc, retry, ok):
+    monkeypatch.setattr(gate, "GATE_SCRIPT", gate.GATE_SCRIPT.replace("time.sleep(2)", "pass"))
+    want = {**WANT, "gpus": [], "num_gpus": 2}
+    cuda = FAKE_CUDA + f"release_rc = {release_rc}\n"
+    result = real_gate(tmp_path, want=want, smi=idle_smi(**smi), cuda=cuda)
+    assert result[:2] == ((True, None) if ok else (False, "busy_gpu")), result
+    calls = tmp_path / "lib/calls"
+    if retry:
+        assert calls.read_text().splitlines() == [
+            "retain 00000000:AB:00.0",
+            "release 00000000:AB:00.0",
+        ]
+    else:
+        assert not calls.exists()
+    expected = 7 if retry and not release_rc else 4
+    assert len((tmp_path / "samples").read_text().splitlines()) == expected
 
 
 # ------------------------------------------------------- the caller's gate script

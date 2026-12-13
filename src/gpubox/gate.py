@@ -25,9 +25,10 @@ from . import gpus
 from .policy import REASONS
 from .onbox import LOAD_ENV
 
-GATE_VERSION = 5  # 2: CUDA checks skipped without a CUDA build of PyTorch; 3: driver_too_old;
+GATE_VERSION = 6  # 2: CUDA checks skipped without a CUDA build of PyTorch; 3: driver_too_old;
 # 4: the model compared without case or punctuation, as the providers' searches compare it;
-# 5: the model compared as gpus.py reads it, form factor and memory included
+# 5: the model compared as gpus.py reads it, form factor and memory included;
+# 6: recheck apparently stuck RTX 5090 utilization after a clean CUDA exit
 
 # Verdicts the gate gives that are about the caller's choice, not the machine: the box
 # fails, nobody is blamed. driver_too_old: the host's driver supports an older CUDA major
@@ -57,11 +58,13 @@ def done(reason=None, detail=""):
     print(json.dumps(out))
     sys.exit(0)
 
+selector = ["-i", visible] if visible else []
+
 def smi():
     r = subprocess.run(
         ["nvidia-smi", "--format=csv,noheader,nounits", "--query-gpu="
-         "index,name,memory.total,memory.used,utilization.gpu,power.draw,driver_version"]
-        + (["-i", visible] if visible else []),
+         "index,name,memory.total,memory.used,utilization.gpu,power.draw,driver_version,pci.bus_id"]
+        + selector,
         capture_output=True, text=True, timeout=30)
     if r.returncode:
         done("runtime_error", "nvidia-smi failed: " + (r.stderr or r.stdout).strip()[:300])
@@ -105,20 +108,72 @@ for url in want["must_reach"]:
             if attempt:
                 done("no_network", "cannot reach %s: %s" % (url, str(exc)[:200]))
 
-# Hidden host-side load (another tenant, a miner): sample before this process
-# creates a CUDA context, so anything seen here is not ours.
-util = used = 0
-watts = "?"
-for i in range(3):
-    if i:
-        time.sleep(2)
-    for r in smi():
-        if int(r[4]) >= util:
-            watts = r[5]
-        util, used = max(util, int(r[4])), max(used, int(r[3]))
+def sample_idle():
+    util = used = 0
+    watts = "?"
+    history = {r[0]: [] for r in rows}
+    for i in range(3):
+        if i:
+            time.sleep(2)
+        sample = smi()
+        if {r[0] for r in sample} != history.keys():
+            done("runtime_error", "GPU list changed during idle check")
+        for index, _, _, mib, pct, power, *_ in sample:
+            pct = int(pct)
+            history[index].append(pct)
+            if pct >= util:
+                util, watts = pct, power
+            used = max(used, int(mib))
+    return util, used, watts, history
+
+# A normal primary-context teardown clears the stale reading without a kernel
+# or a device reset. Use the driver directly (even images without PyTorch),
+# in a child that inherits CUDA_VISIBLE_DEVICES. CUDA and nvidia-smi can
+# number the same cards differently; look up only the suspects by PCI ID.
+CONTEXT_CYCLE = '''
+import ctypes as c, sys
+def check(rc):
+    if rc:
+        sys.exit(1)
+cuda = c.CDLL("libcuda.so.1")
+check(cuda.cuInit(0))
+for bus in sys.argv[1:]:
+    device, context = c.c_int(), c.c_void_p()
+    check(cuda.cuDeviceGetByPCIBusId(c.byref(device), bus.encode('ascii')))
+    check(cuda.cuDevicePrimaryCtxRetain(c.byref(context), device))
+    check(cuda.cuDevicePrimaryCtxRelease_v2(device))
+'''
+
+def retry_stuck(history):
+    # NVIDIA 5446845: only retry if every busy GPU is a 5090 pinned at
+    # 100% throughout, not a spike or different cards busy in turn.
+    buses = []
+    for index, name, *_, bus in rows:
+        if max(history[index]) <= 20:
+            continue
+        if not matches("RTX 5090", name) or min(history[index]) != 100:
+            return False
+        buses.append(bus)
+    try:
+        apps = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid", "--format=csv,noheader,nounits"] + selector,
+            capture_output=True, timeout=10)
+        if apps.returncode or apps.stdout.strip():
+            return False
+        child = subprocess.run([sys.executable, "-c", CONTEXT_CYCLE, *buses],
+                               capture_output=True, timeout=30)
+        return child.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+# Keep the gate process free of CUDA contexts until the idle check is over.
+util, used, watts, history = sample_idle()
+if util == 100 and used <= 8 and retry_stuck(history):
+    time.sleep(2)  # let the driver's utilization window roll past our own work
+    util, used, watts, _ = sample_idle()
 out["idle_util"], out["idle_used_mib"], out["idle_watts"] = util, used, watts
 if util > 20 or used > 512:
-    done("busy_gpu", "GPU busy before our first CUDA context: util %d%%, %d MiB used, %s W"
+    done("busy_gpu", "GPU busy during idle check: util %d%%, %d MiB used, %s W"
          % (util, used, watts))
 
 # From here on a failure we did not foresee (an import that dies on a broken

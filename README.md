@@ -439,7 +439,9 @@ run, and `observations.jsonl`.
   first, one machine per host. A box that fails is destroyed and replaced, up
   to `--max-attempts` rentals (default `2 * count + 4`).
 - **Health gate.** GPU model, count and VRAM; required URLs reachable
-  (`--must-reach`); the GPU idle before we touch it. Where the image has a
+  (`--must-reach`); the GPU idle. An RTX 5090 stuck reporting 100% with
+  almost no memory in use and no visible compute process gets one recheck
+  after a clean CUDA context exit, not a GPU reset. Where the image has a
   CUDA build of PyTorch, also: CUDA works, a matmul on every GPU matches the
   CPU, and most of the VRAM can be allocated. It needs `python3` in the image.
 - **Your own checks.** `--gate-script FILE` runs on each box after the gate
