@@ -559,6 +559,92 @@ def test_the_model_is_matched_as_the_searches_match_it(tmp_path):
     assert reason == "wrong_hardware"
 
 
+def fake_torch():
+    return """
+__version__ = "2.10.0"
+class version:
+    cuda = "13.0"
+class Generator:
+    def manual_seed(self, _): return self
+class _T:
+    def __init__(self, n=1): self._n = n
+    def to(self, _): return self
+    def cpu(self): return self
+    def double(self): return self
+    def __matmul__(self, _): return self
+    def __sub__(self, _): return self
+    def abs(self): return self
+    def max(self): return self
+    def item(self): return 0.0
+    def fill_(self, v): self._v = v
+    def __getitem__(self, _): return self._v
+def randn(*_, **__): return _T()
+def empty(n, **__): return _T(n)
+uint8 = "u8"
+class cuda:
+    @staticmethod
+    def is_available(): return True
+    @staticmethod
+    def device_count(): return 1
+    @staticmethod
+    def get_device_capability(_):
+        return (12, 1)
+    @staticmethod
+    def get_device_name(_): return "NVIDIA GB10"
+    @staticmethod
+    def mem_get_info(_): return (100 * 1024**3, 122 * 1024**3)
+    @staticmethod
+    def empty_cache(): pass
+"""
+
+
+@pytest.mark.parametrize(
+    "gpu, minimum, torch, expected",
+    [
+        ("GB10", 0, False, (True, None)),
+        ("GB10", 65536, False, (False, None)),
+        ("GB10 128GB", 0, False, (False, None)),
+        ("GB10", 100000, True, (True, None)),
+        ("GB10", 200000, True, (False, "wrong_hardware")),
+        ("GB10 128GB", 0, True, (True, None)),
+        ("GB10 64GB", 0, True, (False, "wrong_hardware")),
+    ],
+)
+def test_gb10_unified_memory(tmp_path, monkeypatch, gpu, minimum, torch, expected):
+    monkeypatch.setattr(gate, "GATE_SCRIPT", gate.GATE_SCRIPT.replace("time.sleep(2)", "pass"))
+    smi = SMI.replace("NVIDIA GeForce RTX 5090, 32607, 1, 0", "NVIDIA GB10, [N/A], [N/A], [N/A]")
+    want = {
+        **WANT,
+        "gpus": [gpu],
+        "min_vram_mib": minimum,
+        "capability": [12, 1] if torch else None,
+    }
+    ok, reason, detail, _ = real_gate(tmp_path, fake_torch() if torch else None, want=want, smi=smi)
+    assert (ok, reason) == expected, detail
+    if expected == (False, None):
+        assert "memory requirement" in detail
+
+
+@pytest.mark.parametrize(
+    "gpu, readings, outcome",
+    [
+        ("GB10", "[N/A], [N/A], 45", "busy_gpu"),
+        ("GB10", "[N/A], 600, [N/A]", "busy_gpu"),
+        ("GB10", "invalid, 0, 0", None),
+        ("RTX 5090", "[N/A], 0, 0", None),
+        ("RTX 5090", "32607, [N/A], 0", None),
+        ("RTX 5090", "32607, 0, unknown", None),
+    ],
+)
+def test_only_gb10_can_skip_unavailable_measurements(tmp_path, monkeypatch, gpu, readings, outcome):
+    monkeypatch.setattr(gate, "GATE_SCRIPT", gate.GATE_SCRIPT.replace("time.sleep(2)", "pass"))
+    smi = SMI.replace("NVIDIA GeForce RTX 5090, 32607, 1, 0", f"NVIDIA {gpu}, {readings}")
+    ok, reason, detail, _ = real_gate(tmp_path, want={**WANT, "gpus": [gpu]}, smi=smi)
+    assert (ok, reason) == (False, outcome), detail
+    if outcome is None:
+        assert "cannot read GPU measurement" in detail
+
+
 def test_the_gate_script_is_python_an_old_image_can_run():
     import ast
 

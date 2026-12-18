@@ -349,6 +349,13 @@ VRAM; required URLs reachable; the GPU idle. The idle check takes three
 samples two seconds apart. Any GPU above 20% utilization or 512 MiB used
 fails the box, with one retry for a specific driver issue.
 
+The GB10 shares system memory. Only on that model can `nvidia-smi` report
+`[N/A]` instead of memory or utilization. The gate still checks any numeric
+reading. If a requested memory size needs verification, it checks the total
+from `torch.cuda.mem_get_info` against the same rules, using CUDA's own
+device names because its indices may differ from `nvidia-smi`'s. Without
+that fallback the gate cannot verify the request and fails without blame.
+
 [NVIDIA 5446845](https://forums.developer.nvidia.com/t/381452/4): a CUDA
 process that died abnormally can leave utilization stuck at 100%. If every
 busy card is an RTX 5090 at 100% in all three samples, no card uses more

@@ -25,16 +25,17 @@ from . import gpus
 from .policy import REASONS
 from .onbox import LOAD_ENV
 
-GATE_VERSION = 6  # 2: CUDA checks skipped without a CUDA build of PyTorch; 3: driver_too_old;
+GATE_VERSION = 7  # 2: CUDA checks skipped without a CUDA build of PyTorch; 3: driver_too_old;
 # 4: the model compared without case or punctuation, as the providers' searches compare it;
 # 5: the model compared as gpus.py reads it, form factor and memory included;
 # 6: recheck apparently stuck RTX 5090 utilization after a clean CUDA exit
+# 7: GB10 unified memory
 
 # Verdicts the gate gives that are about the caller's choice, not the machine: the box
 # fails, nobody is blamed. driver_too_old: the host's driver supports an older CUDA major
 # version than the image's PyTorch was built for (CUDA 13 on a 12.x driver fails; any
 # 13.x driver runs a 13.x build).
-NO_BLAME = ("driver_too_old",)
+NO_BLAME = ("driver_too_old", "unverified_gpu")
 
 # The script, with gpus.py before it: the model is read on the box as the searches read it.
 GATE_SCRIPT = (
@@ -79,6 +80,29 @@ def driver_cuda():
     except Exception:
         return None
 
+def smi_int(name, val):
+    # GB10 shares system memory. Its driver may omit VRAM and utilization.
+    if val in ("[N/A]", "N/A") and matches("GB10", name):
+        return None
+    try:
+        return int(val)
+    except ValueError:
+        done("unverified_gpu", "cannot read GPU measurement %r for %s" % (val, name))
+
+def check_gpu(index, name, total_mib):
+    memory_gb = total_mib / 1024 if total_mib is not None else None
+    if want["gpus"] and not any(matches(m, name, memory_gb=memory_gb) for m in want["gpus"]):
+        done("wrong_hardware", "GPU %s is %r, not %s" % (index, name, " or ".join(want["gpus"])))
+    if total_mib is not None and total_mib < want["min_vram_mib"]:
+        done("wrong_hardware", "GPU %s has %d MiB, need %d" % (index, total_mib, want["min_vram_mib"]))
+
+def skip_compute(message):
+    if need_vram:
+        done("unverified_gpu", "GB10 memory requirement needs a CUDA build of PyTorch")
+    out["checks"] = message
+    done()
+
+
 rows = smi()
 out["gpus"] = [r[1] for r in rows]
 out["driver"] = rows[0][6] if rows else None
@@ -87,12 +111,15 @@ out["cpus"] = (len(os.sched_getaffinity(0)) if scoped and hasattr(os, "sched_get
 out["disk_free_gb"] = shutil.disk_usage("/").free >> 30
 if len(rows) != want["num_gpus"]:
     done("wrong_hardware", "expected %d GPUs, nvidia-smi lists %d" % (want["num_gpus"], len(rows)))
-for r in rows:
-    # As the searches match them (gpus.matches): "H100-SXM" is "NVIDIA H100 80GB HBM3".
-    if want["gpus"] and not any(matches(m, r[1], memory_gb=int(r[2]) / 1024) for m in want["gpus"]):
-        done("wrong_hardware", "GPU %s is %r, not %s" % (r[0], r[1], " or ".join(want["gpus"])))
-    if int(r[2]) < want["min_vram_mib"]:
-        done("wrong_hardware", "GPU %s has %s MiB, need %d" % (r[0], r[2], want["min_vram_mib"]))
+# Only a requested memory size needs a second source when nvidia-smi has none.
+need_vram = False
+for index, name, total, *_ in rows:
+    total_mib = smi_int(name, total)
+    check_gpu(index, name, total_mib)
+    if total_mib is None:
+        models = [asked(m) for m in want["gpus"] if matches(m, name)]
+        if want["min_vram_mib"] or (models and all(m and m.memory_gb for m in models)):
+            need_vram = True
 if not scoped and out["disk_free_gb"] < 10:
     done("wrong_hardware", "only %d GB of disk free" % out["disk_free_gb"])
 
@@ -118,12 +145,13 @@ def sample_idle():
         sample = smi()
         if {r[0] for r in sample} != history.keys():
             done("runtime_error", "GPU list changed during idle check")
-        for index, _, _, mib, pct, power, *_ in sample:
-            pct = int(pct)
-            history[index].append(pct)
-            if pct >= util:
-                util, watts = pct, power
-            used = max(used, int(mib))
+        for index, name, _, mib, pct, power, *_ in sample:
+            pct = smi_int(name, pct)
+            if pct is not None:
+                history[index].append(pct)
+                if pct >= util:
+                    util, watts = pct, power
+            used = max(used, smi_int(name, mib) or 0)
     return util, used, watts, history
 
 # A normal primary-context teardown clears the stale reading without a kernel
@@ -149,7 +177,7 @@ def retry_stuck(history):
     # 100% throughout, not a spike or different cards busy in turn.
     buses = []
     for index, name, *_, bus in rows:
-        if max(history[index]) <= 20:
+        if not history[index] or max(history[index]) <= 20:
             continue
         if not matches("RTX 5090", name) or min(history[index]) != 100:
             return False
@@ -193,16 +221,12 @@ try:
         except ModuleNotFoundError as exc:
             if exc.name != "torch":
                 raise  # PyTorch is there, and something it needs is not
-            torch = None
-        cuda_build = torch is not None and bool(getattr(torch.version, "cuda", None))
-        available = cuda_build and torch.cuda.is_available()
-    if torch is None:
-        out["checks"] = "no PyTorch in the image: CUDA checks skipped"
-        done()
-    out["torch"] = torch.__version__
-    if not cuda_build:
-        out["checks"] = "CPU-only PyTorch: CUDA checks skipped"
-        done()
+            skip_compute("no PyTorch in the image: CUDA checks skipped")
+        out["torch"] = torch.__version__
+        cuda_build = getattr(torch.version, "cuda", None)
+        if not cuda_build:
+            skip_compute("CPU-only PyTorch: CUDA checks skipped")
+        available = torch.cuda.is_available()
     if not available:
         built = re.match(r"(\d+)\.(\d+)", str(torch.version.cuda))
         drv = driver_cuda()
@@ -228,7 +252,10 @@ try:
         if not err < 1e-2:
             done("runtime_error", "%s: matmul differs from the CPU reference by %g" % (dev, err))
         # Most of the free VRAM must be allocatable and writable.
-        free, _ = torch.cuda.mem_get_info(i)
+        free, total = torch.cuda.mem_get_info(i)
+        if need_vram:
+            # CUDA need not enumerate cards in nvidia-smi order.
+            check_gpu(i, torch.cuda.get_device_name(i), total >> 20)
         x = torch.empty(int(free * 0.8), dtype=torch.uint8, device=dev)
         x.fill_(7)
         if int(x[-1]) != 7 or int(x[0]) != 7:

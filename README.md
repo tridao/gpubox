@@ -72,6 +72,11 @@ support: a CUDA 13.x image runs on any 13.x driver but not on a 12.x one.
 A box whose driver turns out too old for the image's PyTorch fails without
 the machine being blamed, and offers with drivers as old are skipped.
 
+On a GB10, `nvidia-smi` may report `[N/A]` for unified memory or GPU
+utilization. The gate checks the readings it has. If you request a memory
+size (`--gpu 'GB10 128GB'` or `--min-vram-mib`), use an image with CUDA
+PyTorch so the gate can verify the total when `nvidia-smi` cannot.
+
 A private image: `--registry-user USER` with the token in
 `GPUBOX_REGISTRY_TOKEN` (the registry comes from the image name). Vast and
 the host's docker daemon see the token, so make it a read-only pull token.
