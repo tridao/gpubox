@@ -41,6 +41,7 @@ import time
 from . import httpapi
 from . import base as prov
 from .base import number
+from .container import mirror_for
 from .. import gpus
 from . import vmbox
 from .vmbox import placeholder_key
@@ -224,11 +225,10 @@ class Verda:
         country = {
             x["code"]: x.get("country_code") for x in locations
             if isinstance(x, dict) and isinstance(x.get("code"), str)
+            and isinstance(x.get("country_code"), str)
         }  # fmt: skip
         tiers = [False, True] if spec.interruptible else [False]
         stock = {spot: self._available(spot) for spot in tiers}
-        excluded = ("CN",) if spec.exclude_countries is None else spec.exclude_countries
-        skip = {c.upper() for c in excluded}
         cap = spec.max_dph_per_gpu * n + 1e-9
         found = []
         for t in types:
@@ -255,9 +255,8 @@ class Verda:
                 loc = lp.get("location_code") if isinstance(lp, dict) else None
                 if not isinstance(loc, str):
                     continue
-                cc = country.get(loc) if isinstance(country.get(loc), str) else ""
-                if skip and (not cc or cc.upper() in skip):
-                    continue  # a country not stated is not known to be allowed
+                if not prov.country_allowed(country.get(loc), spec.exclude_countries):
+                    continue
                 for spot in tiers:
                     price = number(lp.get("spot_price" if spot else "price_per_hour"))
                     if price is None or not 0 < price < 1e5 or price > cap:
@@ -274,7 +273,8 @@ class Verda:
                     "failure_domain": f"verda/{loc}", "dph_total": price,
                     "geolocation": f"{loc}" + (" (spot)" if spot else ""),
                     "gpu_name": model, "cuda_max_good": cuda, "boot_s": BOOT_S,
-                    "_type": itype, "_location": loc, "_image": image, "_spot": spot,
+                    "_type": itype, "_location": loc, "_country": country.get(loc),
+                    "_image": image, "_spot": spot,
                 })  # fmt: skip
         # Cheapest first, each place once before repeats at its price (a stable sort).
         offers.sort(key=lambda o: (o["dph_total"], o["_spot"]))
@@ -320,6 +320,7 @@ class Verda:
             key_id = self._key_id()
         except VerdaError as exc:
             raise prov.CreateRefused(exc.status, f"no SSH key to create with: {exc}") from None
+        mirror = mirror_for(spec, offer.get("_country"))
         body = {
             "instance_type": offer["_type"],
             "image": offer["_image"],
@@ -330,7 +331,7 @@ class Verda:
             "is_spot": bool(offer["_spot"]),
             "tags": [{"key": TAG_KEY, "value": label}],
             "os_volume": {"name": short_name(label), "size": max(spec.disk_gb, MIN_OS_GB)},
-            "startup_script": vmbox.startup_script(pubkey, spec.image),
+            "startup_script": vmbox.startup_script(pubkey, spec.image, mirror=mirror),
         }
         if offer["_spot"]:  # an evicted spot VM leaves nothing to bill behind (refused
             # for an on-demand VM, whose delete names the volume)

@@ -68,7 +68,6 @@ NODES = [
     node(6, price=0.20, tier="spot"),
     node(7, price=0.20, total=2, free=2, least=None),  # rents only whole
     node(8, price=0.20, max_cuda_version=12.8),
-    node(9, price=0.20, location={"country_code": "CN", "city": "x"}),
     node(10, price=0.20, reliability_score=90.0),
     node(11, price=0.20, frequent_rent_failures=True),
     node(12, price=0.20, cpu={"count": 8}),  # too few CPUs for the default 16
@@ -270,8 +269,12 @@ def test_a_removal_or_maintenance_after_the_lease_is_no_reason_to_leave_a_node_o
     assert p.candidates(long, {}, L.Policy())[0] == []
 
 
-def test_any_model_without_gpu_and_countries_as_asked():
-    p, _ = make()
+def test_lium_includes_cn_by_default_but_not_unknown_countries():
+    p, _ = make(FakeApi([*NODES, node(9, location={"country_code": "CN"})]))
+    found = {o["_node"] for o in p.candidates(SPEC, {}, L.Policy())[0]}
+    assert uid(9) in found and uid(21) not in found
+    skip = L.Spec(image="i", gpus=(), max_dph_per_gpu=1.0, exclude_countries=("cn",))
+    assert not {uid(9), uid(21)} & {o["_node"] for o in p.candidates(skip, {}, L.Policy())[0]}
     spec = L.Spec(image="i", gpus=(), max_dph_per_gpu=1.0, exclude_countries=("US",))
     (only,) = p.candidates(spec, {}, L.Policy())[0]  # all in the US, but one in CN
     assert only["_node"] == uid(9)  # and one that does not say where it is: left out
@@ -281,6 +284,47 @@ def test_any_model_without_gpu_and_countries_as_asked():
 
 
 # ------------------------------------------------------------------ the rent
+
+
+def test_lium_mirror_is_per_node_and_a_miss_is_local():
+    nodes = [node(1, location={"country_code": "cn"}, is_spot=True), node(2)]
+    p, api = make(FakeApi(nodes))
+    spec = L.Spec(image="python:3", gpus=(), max_dph_per_gpu=1, interruptible=True)
+    offers, _ = p.candidates(spec, {}, L.Policy(spare=0))
+    assert len(offers) == 2
+    for i, offer in enumerate(offers, 1):
+        pid = p.create(offer, spec, make_tag(RUN_ID, i, EXPIRY), "k", EXPIRY)
+        image = api.templates[api.pods[pid]["body"]["template_id"]]["docker_image"]
+        cn = offer["_node"] == uid(1)
+        assert image == ("mirror.gcr.io/library/python:3" if cn else "python:3")
+        view = p.view({"id": pid, "actual_status": "PENDING", "phase": "manifest unknown"})
+        assert view.problem == ("pull" if cn else "image")
+    assert spec.image == "python:3"
+
+
+@pytest.mark.parametrize("call", ["POST templates", "POST executors rent"])
+def test_lium_mirror_refusal_does_not_stop_a_direct_pull(call):
+    p, api = make(FakeApi([node(1, location={"country_code": "CN"})]))
+    offer = p.candidates(SPEC, {}, L.Policy())[0][0]
+    api.fail[call] = [err(400, "image_not_found")]
+    with pytest.raises(prov.CreateRefused):
+        p.create(offer, SPEC, make_tag(RUN_ID, 1, EXPIRY), "k", EXPIRY)
+    assert not api.templates and not api.pods
+
+
+@pytest.mark.parametrize("image", ["ghcr.io/org/img:1", "-x"])
+def test_lium_mirror_leaves_other_registries_and_invalid_inputs_alone(image):
+    p, api = make(FakeApi([node(1, location={"country_code": "CN"})]))
+    spec = L.Spec(image=image, gpus=(), max_dph_per_gpu=1)
+    offer = p.candidates(spec, {}, L.Policy())[0][0]
+    if image == "-x":
+        with pytest.raises(ConfigError, match="not an image"):
+            p.create(offer, spec, make_tag(RUN_ID, 1, EXPIRY), "k", EXPIRY)
+        assert not api.templates
+    else:
+        p.create(offer, spec, make_tag(RUN_ID, 1, EXPIRY), "k", EXPIRY)
+        (template,) = api.templates.values()
+        assert template["docker_image"] == image
 
 
 def test_a_pod_is_rented_with_a_template_of_the_image_the_runs_key_and_its_lease():

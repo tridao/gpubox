@@ -196,7 +196,11 @@ Providers to add, in this order.
 - [x] Filter Vast offers by the requested lease, and skip any whose end date
   is missing or too early. Let `search --ttl-min` preview the same filter.
 
-## 15. Vast image pulls
+## 15. Mainland image pulls
 
-- [x] Include mainland China by default and use `mirror.gcr.io` there for public Docker
+- [x] Include mainland China on Vast by default and use `mirror.gcr.io` there for public Docker
   Hub pulls. Keep explicit country exclusions and authenticated pulls intact.
+- [x] Include mainland China by default on Lium and Verda. Keep offers without a
+  country code opt-in with `--exclude-country none`.
+- [x] Use the same mirror on Lium and Verda CN hosts. Keep Lium cache misses local
+  to the attempt and let Verda fall back to Docker Hub on the same VM.

@@ -7,6 +7,7 @@ calls answer otherwise first.
 
 import base64
 import json
+import subprocess
 import time
 
 import pytest
@@ -213,6 +214,21 @@ def test_the_models_asked_for_the_count_the_cap_and_the_countries():
         LOCATIONS[0]["country_code"] = "FI"
 
 
+@pytest.mark.parametrize("unknown", [None, "", "  ", "unknown", "??"])
+def test_verda_includes_cn_by_default_but_not_unknown_countries(monkeypatch, unknown):
+    p, _ = make()
+    monkeypatch.setitem(LOCATIONS[0], "country_code", "CN")
+    monkeypatch.setitem(LOCATIONS[1], "country_code", unknown)
+    assert {o["_location"] for o in p.candidates(SPEC, {}, L.Policy())[0]} == {"FIN-01"}
+    skip = L.Spec(image="i", gpus=(), max_dph_per_gpu=3.0, exclude_countries=("CN",))
+    assert not p.candidates(skip, {}, L.Policy())[0]
+    anywhere = L.Spec(image="i", gpus=(), max_dph_per_gpu=3.0, exclude_countries=())
+    assert {o["_location"] for o in p.candidates(anywhere, {}, L.Policy())[0]} == {
+        "FIN-01",
+        "FIN-02",
+    }
+
+
 def test_offers_are_cheapest_first_across_the_slots_of_a_race():
     p, _ = make()
     offers = p.candidates(SPEC, {}, L.Policy(spare=1))[0]
@@ -226,6 +242,56 @@ def test_a_type_that_does_not_state_a_size_does_not_meet_a_minimum():
 
 
 # ------------------------------------------------------------------ the create
+
+
+@pytest.mark.parametrize("hit", [True, False])
+def test_verda_mirror_runs_the_image_that_was_pulled(monkeypatch, tmp_path, hit):
+    monkeypatch.setitem(LOCATIONS[0], "country_code", "CN")
+    p, api = make()
+    offers, _ = p.candidates(SPEC, {}, L.Policy(spare=0))
+    assert {o["_location"] for o in offers} == {"FIN-01", "FIN-02"}
+    for i, offer in enumerate(offers, 1):
+        p.create(offer, SPEC, make_tag(RUN_ID, i, EXPIRY), KEY, EXPIRY)
+        body = creates(api)[-1][2]
+        assert body["image"] == offer["_image"]  # The OS image is not the container image.
+        script = body["startup_script"]
+        if offer["_location"] != "FIN-01":
+            assert "mirror.gcr.io" not in script
+            continue
+        # Run only the pull and run commands, with a fake Docker client.
+        docker = r"""
+exec 3>&2  # The pull loop captures both stdout and stderr.
+docker() {
+    case "$1" in
+        pull)
+            echo "$2" >&3
+            if [[ $2 == mirror.gcr.io/* && $hit == no ]]; then
+                echo 'manifest unknown' >&2
+                return 1
+            fi ;;
+        run) echo "$*" ;;
+    esac
+}
+"""
+        tail = script[script.index("pulled=\n") :].replace(vd.vmbox.PULL_ERROR, "pull-error")
+        result = subprocess.run(
+            ["bash", "-c", docker + tail],
+            cwd=tmp_path,
+            env={"hit": "yes" if hit else "no"},
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=5,
+        )
+        mirror = "mirror.gcr.io/library/img:1"
+        assert result.stderr.splitlines() == ([mirror] if hit else [mirror, SPEC.image])
+        assert "manifest unknown" not in result.stdout
+        assert f"--entrypoint bash {mirror if hit else SPEC.image} -c" in result.stdout
+
+
+def test_verda_mirror_rejects_an_invalid_pull_argument():
+    with pytest.raises(ValueError, match="not an image"):
+        vd.vmbox.startup_script(KEY, SPEC.image, mirror="-x")
 
 
 def test_a_vm_is_created_once_with_our_tag_the_box_script_and_a_volume_that_goes_with_it():

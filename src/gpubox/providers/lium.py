@@ -63,7 +63,7 @@ from . import httpapi
 from . import base as prov
 from .base import number, rfc3339
 from .. import gpus
-from .container import classify_status
+from .container import classify_status, mirror_for
 from ..errors import ConfigError
 from ..onbox import CONTAINER_INIT
 from ..state import parse_tag
@@ -164,6 +164,7 @@ class Lium:
 
     def __init__(self, client):
         self.client = client
+        self._mirrored: set[str] = set()
 
     @classmethod
     def from_options(cls, options: dict, key: str) -> Lium:
@@ -207,7 +208,8 @@ class Lium:
         hours = math.ceil((expiry - time.time()) / 3600)
         if hours > MAX_HOURS:
             raise ConfigError(f"Lium ends a pod within {MAX_HOURS} hours: lower --ttl-min")
-        template = self._template(spec, label)
+        mirror = mirror_for(spec, offer.get("_country"))
+        template = self._template(mirror or spec.image, label, mirrored=bool(mirror))
         body = {
             "pod_name": label,
             "template_id": template,
@@ -224,7 +226,7 @@ class Lium:
             # cent above this; the offers leave that cent within the cap.
             "expected_price_per_gpu_hour": offer["_price"],
         }
-        data = self._rent(node, body, label, template, spec)
+        data = self._rent(node, body, label, template, spec, mirrored=bool(mirror))
         pod = data.get("pod_id") if isinstance(data, dict) and data.get("success") is True else None
         if not (isinstance(pod, str) and _UUID.fullmatch(pod)):
             raise prov.CreateUnknown(
@@ -241,6 +243,8 @@ class Lium:
         if row is None or row["label"] != label:
             named = repr(row["label"]) if row else "not listed"
             raise prov.CreateUnknown(200, f"rent answered pod {pod}, {named}")
+        if mirror:
+            self._mirrored.add(pod)
         try:
             # Covers a pod that never starts; once it runs, Lium replaces it (see `admit`).
             self._schedule(pod, expiry)
@@ -248,7 +252,9 @@ class Lium:
             pass  # the rent's own termination_hours bounds it
         return pod
 
-    def _rent(self, node: str, body: dict, label: str, template: str, spec) -> dict:
+    def _rent(
+        self, node: str, body: dict, label: str, template: str, spec, *, mirrored: bool
+    ) -> dict:
         """The rent's answer. Sent again, the same body under the same key, while there is
         no answer or the request is still running; once an answer was lost, a refusal
         that follows does not show that nothing was rented."""
@@ -276,17 +282,16 @@ class Lium:
                 self._drop_template(template)  # nothing was rented from it
                 if exc.code in ACCOUNT or exc.status == 401:
                     raise ConfigError(f"Lium refused the rent for this account: {exc}") from None
-                if exc.code in IMAGE:
+                if exc.code in IMAGE and not mirrored:
                     raise ConfigError(
                         f"image {spec.image!r} cannot be used on Lium: {exc}"
                     ) from None
                 raise prov.CreateRefused(exc.status, str(exc)) from None
         raise AssertionError("unreachable")
 
-    def _template(self, spec, label: str) -> str:
+    def _template(self, image: str, label: str, *, mirrored: bool) -> str:
         """A private template of the image and our command, deleted with its pod. Its
         refusal rents nothing; one that no other node would change stops the launch."""
-        image = spec.image
         if not image or any(c.isspace() for c in image) or image.startswith("-"):
             raise ConfigError(f"not an image reference: {image!r}")
         body = {
@@ -311,7 +316,7 @@ class Lium:
         except LiumError as exc:
             if exc.code in ACCOUNT or exc.status == 401:
                 raise ConfigError(f"Lium refused the template for this account: {exc}") from None
-            if exc.code in IMAGE or exc.code in ("bad_request", "validation_error"):
+            if not mirrored and exc.code in (*IMAGE, "bad_request", "validation_error"):
                 raise ConfigError(f"Lium refused a template of {image!r}: {exc}") from None
             raise prov.CreateRefused(exc.status, f"template not created: {exc}") from None
         tid = data.get("id") if isinstance(data, dict) else None
@@ -406,12 +411,15 @@ class Lium:
             row.get("create_progress") if isinstance(row.get("create_progress"), dict) else {}
         )
         msg = str(progress.get("message") or row.get("phase") or "")
+        problem = classify_status(msg)
+        if problem == "image" and row.get("id") in self._mirrored:
+            problem = "pull"  # A cache miss says nothing about a direct pull elsewhere.
         if status in STARTING:
-            return prov.View("loading", status, msg, classify_status(msg))
+            return prov.View("loading", status, msg, problem)
         if status == "BROKEN":  # closed by the node's provider: on a spot node, at will
             return prov.View("exited", status, msg or "closed by the node's provider")
         if status != "RUNNING":
-            return prov.View("exited", status, msg, classify_status(msg))
+            return prov.View("exited", status, msg, problem)
         cmd = row.get("ssh_connect_cmd")
         ep = endpoint_of(cmd)
         if ep is not None:
@@ -433,7 +441,8 @@ class Lium:
         return f"Or delete them at https://lium.io/pods (their names start with {run_id})"
 
     def describe(self, a) -> str:
-        return f"${a.dph:.2f}/hr, {a.gpu}, {a.geo}"
+        mirror = ", via mirror.gcr.io" if a.instance_id in self._mirrored else ""
+        return f"${a.dph:.2f}/hr, {a.gpu}, {a.geo}{mirror}"
 
 
 def _fit(x, spec, horizon: float) -> dict | None:
@@ -506,8 +515,7 @@ def _fit(x, spec, horizon: float) -> dict | None:
         return None
     loc = x.get("location") if isinstance(x.get("location"), dict) else {}
     country = loc.get("country_code") if isinstance(loc.get("country_code"), str) else ""
-    excluded = ("CN",) if spec.exclude_countries is None else spec.exclude_countries
-    if excluded and (not country or country.upper() in {c.upper() for c in excluded}):
+    if not prov.country_allowed(country, spec.exclude_countries):
         return None
     # CPUs, memory (less what the node keeps back) and disk go with the share of GPUs.
     share = n / total
@@ -535,7 +543,7 @@ def _fit(x, spec, horizon: float) -> dict | None:
         "geolocation": ", ".join(w for w in (city, country) if w) + (" (spot)" if spot else ""),
         "gpu_name": name, "cuda_max_good": cuda,
         "cpu_cores_effective": cpus, "cpu_ram": ram_gb * 1024,
-        "_node": x["id"], "_price": price, "_slots": slots, "_spot": spot,
+        "_node": x["id"], "_price": price, "_slots": slots, "_spot": spot, "_country": country,
     }  # fmt: skip
 
 

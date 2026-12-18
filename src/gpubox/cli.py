@@ -640,8 +640,8 @@ def main(argv=None) -> int:
             "--exclude-country",
             action="append",
             metavar="CC",
-            help="skip hosts in this country (repeatable); 'none' to skip none "
-            "(default: none on Vast, CN on Lium and Verda)",
+            help="skip hosts in this country (repeatable); all countries by default. "
+            "On Lium and Verda use 'none' to also allow hosts with no country code",
         )
         state_args(s)
 

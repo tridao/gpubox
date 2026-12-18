@@ -49,18 +49,35 @@ def placeholder_key() -> str:
         return key.with_suffix(".pub").read_text().strip()
 
 
-def startup_script(pubkey: str, image: str) -> str:
-    """The VM's startup script (bash, run as root once the VM is up): the run's key for
-    every login user, then the image as the `gpubox` container. A pull that fails five
-    times leaves its last words in PULL_ERROR for the probe to report."""
-    if "\n" in pubkey or not pubkey.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-")):
-        raise ValueError("not a public key")
+def _image_arg(image: str) -> str:
     if not image or any(c.isspace() for c in image) or image.startswith("-"):
         raise ValueError(f"not an image reference: {image!r}")
-    key, img = shlex.quote(pubkey), shlex.quote(image)
+    return shlex.quote(image)
+
+
+def startup_script(pubkey: str, image: str, *, mirror: str | None = None) -> str:
+    """The VM's startup script (bash, run as root once the VM is up): the run's key for
+    every login user, then the image as the container `gpubox`. An optional mirror
+    gets one try before the normal pull retries. Only the original registry's
+    failure goes in PULL_ERROR for the probe to report."""
+    if "\n" in pubkey or not pubkey.startswith(("ssh-ed25519 ", "ssh-rsa ", "ecdsa-")):
+        raise ValueError("not a public key")
+    key, img = shlex.quote(pubkey), _image_arg(image)
+    cached_pull = ""
+    run_image = img
+    if mirror is not None:
+        # The probe reads the tail of the boot log while Docker is pulling. A
+        # cache miss there would look like a final verdict against the image.
+        cached = _image_arg(mirror)
+        cached_pull = f"""image={img}
+if docker pull {cached} >/dev/null 2>&1; then
+    pulled=1
+    image={cached}
+fi"""
+        run_image = '"$image"'
     run = (
         f"docker run -d --name {CONTAINER} --restart unless-stopped --gpus all --network host "
-        f"--ipc host --user 0:0 --entrypoint bash {img} -c {shlex.quote(onbox.CONTAINER_INIT)}"
+        f"--ipc host --user 0:0 --entrypoint bash {run_image} -c {shlex.quote(onbox.CONTAINER_INIT)}"
     )
     return f"""#!/bin/bash
 # gpubox: this VM is a box. The run's key, then the image as the container `{CONTAINER}`.
@@ -92,10 +109,13 @@ if ! docker info 2>/dev/null | grep -qi nvidia && command -v apt-get >/dev/null;
     for i in $(seq 1 60); do docker info >/dev/null 2>&1 && break; sleep 2; done
 fi
 pulled=
-for i in 1 2 3 4 5; do
-    if out=$(docker pull {img} 2>&1); then pulled=1; break; fi
-    sleep 10
-done
+{cached_pull}
+if [ -z "$pulled" ]; then
+    for i in 1 2 3 4 5; do
+        if out=$(docker pull {img} 2>&1); then pulled=1; break; fi
+        sleep 10
+    done
+fi
 if [ -z "$pulled" ]; then  # the verdict, once it is final: the probe reports it
     printf '%s\\n' "$out" | tail -n 3 > {PULL_ERROR}.tmp && mv {PULL_ERROR}.tmp {PULL_ERROR}
     exit 1

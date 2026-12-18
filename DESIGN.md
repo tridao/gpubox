@@ -835,12 +835,18 @@ ports: each pod takes one), every node once before any again: the spares
 of a race hedge against a bad machine, which two boxes on one node would
 not. Nodes with frequent rent failures, a bad disk, a removal or
 maintenance that starts within the lease, a reliability under
-`min_reliability` or none yet (spot nodes aside), a download under the minimum, or no country
-when countries are excluded are left out: a size or a time that is not
-stated does not meet a minimum. The rent states the price offered, and
+`min_reliability` or none yet (spot nodes aside), or a download under the
+minimum are left out. Lium and Verda accept all stated countries by default:
+the slow pulls in section 10 were measured on Vast. A missing country code
+still requires `--exclude-country none`. The rent states the price offered, and
 Lium refuses it only if the node now asks more than a cent above that; so
 offers leave that cent within the cap. A node's failure domain is the
 provider who runs it: two of their nodes are one witness against an image.
+
+**Mainland pulls.** On a CN node, the one-time template uses the same public
+Docker Hub cache as Vast (section 10). A rejected cache reference or cache
+miss is local to that attempt. A rent with a lost reply still retries the
+same template and idempotency key, never a second rent with a different image.
 
 **The box.** A rent names a template: an image, an entrypoint and a start
 command. Each attempt makes a private one-time template, which Lium
@@ -919,7 +925,7 @@ Ti) was healthy 59 s after the create, its removal time exact.
 
 ## 18. Verda
 
-Verda (formerly DataCrunch) rents VMs in Finland through a REST API whose
+Verda (formerly DataCrunch) rents VMs through a REST API whose
 credentials are an OAuth client: the client id and secret give a token for
 ten minutes, which the client renews before it runs out, and once more
 when a call is refused as unauthorized (nothing was done). A box is the VM
@@ -929,6 +935,12 @@ that the instance type supports (Ubuntu 24.04 at a tie), reached as
 run's key goes in with the startup script, so the key registered is a
 placeholder whose private half was thrown away, as on Hyperstack. The
 account is the project its token names.
+
+On a CN host the startup script tries `mirror.gcr.io` once for a public
+Docker Hub image. A miss falls back to Docker Hub on the same VM. The
+probe tails the startup log, so the script keeps cache errors out of it:
+only the final direct pull can rule out the image. Neither the VM's OS
+image nor the image in the run's receipt changes.
 
 An offer is an instance type in a location where `/instance-availability`
 says it can be had, at that location's price for the whole VM. Spot VMs

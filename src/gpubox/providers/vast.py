@@ -22,7 +22,7 @@ from .. import policy as pol
 from ..onbox import set_expiry_command
 from . import base as prov
 from . import container
-from .container import classify_status
+from .container import classify_status, registry_of
 
 API_BASE = "https://console.vast.ai/api"
 MAX_PAGES = 400  # 10,000 instances; a listing longer than this is a loop
@@ -368,15 +368,6 @@ def bootstrap_command(pubkey: str, expiry: int) -> str:
     return container.bootstrap_command(pubkey, expiry, DESTROY)
 
 
-def registry_of(image: str) -> str:
-    """The registry an image reference names, as docker reads it: the first path component
-    if it looks like a host (has a dot or a port, or is localhost), else Docker Hub."""
-    first, slash, _ = image.partition("/")
-    if slash and ("." in first or ":" in first or first == "localhost"):
-        return first
-    return "docker.io"
-
-
 def create_payload(
     spec, label: str, pubkey: str, expiry: int, *, offer: dict | None = None
 ) -> dict:
@@ -415,17 +406,7 @@ def country_of(offer: dict) -> str | None:
 
 
 def pull_image(spec, offer: dict) -> str:
-    """Use Google's public Docker Hub cache on mainland hosts, never for a login."""
-    image = spec.image
-    if country_of(offer) != "CN" or spec.registry_user is not None:
-        return image
-    registry = registry_of(image)
-    if registry not in ("docker.io", "index.docker.io", "registry-1.docker.io"):
-        return image
-    path = image.removeprefix(registry + "/")
-    if "/" not in path:  # official images, e.g. python:3.12-slim
-        path = "library/" + path
-    return "mirror.gcr.io/" + path
+    return container.mirror_for(spec, country_of(offer)) or spec.image
 
 
 def in_allowed_country(offers: list[dict], excluded) -> list[dict]:

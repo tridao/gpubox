@@ -120,6 +120,16 @@ class View:
     machine: object = None
 
 
+def country_allowed(code, excluded: tuple[str, ...] | None) -> bool:
+    """Lium and Verda require a country code unless the caller explicitly allows all."""
+    if excluded == ():
+        return True
+    code = code.strip() if isinstance(code, str) else ""
+    if len(code) != 2 or not code.isascii() or not code.isalpha():
+        return False
+    return code.upper() not in {c.upper() for c in excluded or ()}
+
+
 def number(value) -> float | None:
     """A finite number, from a number or from text that is one (APIs send both)."""
     if isinstance(value, bool):

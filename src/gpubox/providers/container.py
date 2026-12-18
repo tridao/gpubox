@@ -46,6 +46,30 @@ _CDI = re.compile(r"\bCDI\b")
 KEYS_FILE = "/etc/ssh/gpubox_authorized_keys"
 
 
+def registry_of(image: str) -> str:
+    """The registry an image reference names, as Docker reads it."""
+    first, slash, _ = image.partition("/")
+    if slash and ("." in first or ":" in first or first == "localhost"):
+        return first
+    return "docker.io"
+
+
+def mirror_for(spec, country: str | None) -> str | None:
+    """The Docker Hub cache reference for a public pull in mainland China, if applicable."""
+    image = spec.image
+    if (country or "").strip().upper() != "CN" or spec.registry_user is not None:
+        return None
+    if not image or image.startswith("-"):
+        return None  # A registry prefix must not hide an invalid image argument.
+    registry = registry_of(image)
+    if registry not in ("docker.io", "index.docker.io", "registry-1.docker.io"):
+        return None
+    path = image.removeprefix(registry + "/")
+    if "/" not in path:  # official images, e.g. python:3.12-slim
+        path = "library/" + path
+    return "mirror.gcr.io/" + path
+
+
 def bootstrap_script(pubkey: str, expiry: int, destroy: str) -> str:
     """The container's command, as one line of bash: a self-destruct timer, then the
     container's environment saved, the self-destroy helper installed, and sshd for our key.
