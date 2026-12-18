@@ -528,6 +528,36 @@ shape. Where it differs is in what it promises about a create with no
 answer and a listing that cannot be read, which none of them treat as more
 than an error.
 
+### Full Vast VMs
+
+`vast-vm` shares Vast's machine blocklist, offer filters and labels. It
+also requests and verifies `vms_enabled`, and creates the official KVM
+image with `ssh_direct` instead of starting the container bootstrap.
+
+Before renting, gpubox checks that the local SSH identity matches its
+public key and that Vast lists the key on this account. Team VMs import
+personal SSH keys, but the team API can return an empty list. Only for
+that exact response can the caller confirm personal registration with
+an OpenSSH SHA256 fingerprint. The pin must match the verified key and
+never substitutes for a failed lookup. The first SSH probe checks that
+it reached a VM before adding the run's public key.
+The gate and all later sessions use the run's key. No account API key goes
+on the VM. The lease is a label for the external reaper, not a timer.
+
+The Ubuntu VM image on an RTX 3060 had Docker but no NVIDIA runtime:
+`docker run --gpus all` failed with exit 125 despite working host GPUs.
+After the native gate passes, a second SSH command configures the runtime
+if missing. It installs the toolkit only if `nvidia-ctk` is absent, using
+a checksum-pinned repository key scoped to NVIDIA's apt source. It then
+compares sorted GPU UUIDs inside an Ubuntu container and on the VM. Only
+a successful comparison admits the VM to the caller's gate. A package,
+registry or Docker failure rejects the VM without blocking the host.
+
+**Measured**, single RTX 3060, team rental: the fresh VM accepted the
+personal key after 180 s. With automatic toolkit setup and the Docker
+check it was ready after 235 s. A separate `docker run --gpus all` after
+handover saw the same GPU. `down` left no instance by ID or label.
+
 ## 13. A Slurm cluster
 
 On a cluster a box is one batch job holding an allocation: `sbatch` with

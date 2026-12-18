@@ -152,6 +152,53 @@ All or nothing: `up` races `count + --spare` hosts and returns 0 only with
 `--count` healthy boxes; otherwise it destroys the ones it had. A run of one
 box is called `NAME`; a run of several, `NAME-0`, `NAME-1`, ...
 
+## Vast Linux VMs
+
+`--provider vast-vm` rents a full Ubuntu VM instead of a container. Jobs
+run directly on the VM. Preview offers without renting or setting up SSH:
+
+```bash
+gpubox search --provider vast-vm --gpu 'RTX 4090' --max-dph-per-gpu 1
+```
+
+**`--ttl-min` alone does not stop billing.** Schedule
+`gpubox reap --provider vast-vm --namespace NAME --destroy` before renting.
+`renew` updates the expiry in the instance label. The reaper needs only
+Vast API access, not the SSH key or state directory. Vast containers and
+VMs share a label namespace, so use distinct namespaces to reap them
+separately. Keep the state directory and run `gpubox down` even after a
+failed `up`. As on Verda and Hyperstack, `run --destroy-after` is unavailable.
+
+Before renting, add your SSH **public** key to Vast under **Individual →
+Manage Keys → SSH Keys**. Set `GPUBOX_VAST_VM_IDENTITY` to the local private
+key, with a matching `.pub` file. It must work without an agent or passphrase.
+Only the initial SSH connection uses it, to install the run's public key.
+gpubox never registers keys on the account or uploads private keys.
+
+For [team rentals](https://docs.vast.ai/guides/teams/teams-quickstart),
+Vast may list no SSH keys through the team API even though the VM imports
+your personal keys. After verifying the public key in Individual view, set
+`GPUBOX_VAST_VM_PERSONAL_FINGERPRINT` to its `SHA256:...` fingerprint from
+`ssh-keygen -lf "$GPUBOX_VAST_VM_IDENTITY.pub" -E sha256`. This confirms
+registration only for an empty list. A conflicting list or failed lookup
+still stops the launch.
+
+```bash
+gpubox up --provider vast-vm --gpu 'RTX 4090' --max-dph-per-gpu 1 \
+    --image docker.io/vastai/kvm:ubuntu_terminal --disk-gb 64 \
+    --namespace dev --name myvm --spare 0 --max-attempts 1 \
+    --startup-timeout 600 --stall-timeout 600 --ttl-min 60
+gpubox ssh -- docker run --rm --gpus all ubuntu:22.04 nvidia-smi
+gpubox down
+```
+
+After the native GPU checks, gpubox verifies that Docker sees the same
+GPUs. If the NVIDIA runtime is missing, it configures it and restarts
+Docker, installing NVIDIA Container Toolkit if necessary. This requires
+access to Docker Hub and, for installation, NVIDIA's apt repository.
+[Vast's VM service](https://docs.vast.ai/guides/instances/virtual-machines)
+is in beta. Use consumer GPUs and allow more startup time for large VMs.
+
 ## RunPod
 
 ```bash

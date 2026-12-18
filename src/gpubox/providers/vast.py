@@ -217,6 +217,14 @@ class Vast:
             return str(data["id"])
         raise VastError(200, "unexpected answer to the account lookup")
 
+    def ssh_keys(self) -> list[dict]:
+        """Return the account listing intact. A team can report an empty list,
+        which is different from an unreadable listing or a deleted key."""
+        rows = self._call("GET", "/v0/ssh/")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+            raise VastError(200, "unexpected answer to the SSH key listing")
+        return rows
+
     def instance(self, instance_id: int, **call) -> dict | None:
         """The instance, or None only when the provider says it does not exist.
 
@@ -462,17 +470,21 @@ def priced_bids(vast, spec, found: list[dict]) -> list[dict]:
     return priced
 
 
-def candidates(vast, spec, blocked: dict[int, dict], want: int):
+def candidates(vast, spec, blocked: dict[int, dict], want: int, *, vm_only=False):
     """(offers to try, in order; the offers within the price cap; those also in an allowed
     country). All must cover the lease. What `up` rents from and `search` shows."""
     min_end = int(time.time()) + spec.ttl_min * 60
     # The search may return an offer that cannot cover the lease. Vast sets the
     # contract's end date from the offer, independent of our cleanup timer.
+    query = offer_query(spec)
+    if vm_only:
+        query["vms_enabled"] = {"eq": True}
     found = [
         o
-        for o in vast.offers(offer_query(spec))
+        for o in vast.offers(query)
         if type(end := o.get("end_date")) in (int, float)
         and min_end <= end < math.inf
+        and (not vm_only or o.get("vms_enabled") is True)
         # The search took names; the model (its form, its memory) is checked here.
         and any(gpus.matches(m, o.get("gpu_name"), memory_gb=_gpu_gb(o)) for m in spec.gpus)
     ]
@@ -491,6 +503,7 @@ class VastProvider:
     are chosen and how a row is read."""
 
     name = "vast"
+    vm_only = False
     noun = "instance"
     credential = "VASTAI_API_KEY"
     access = "ssh"
@@ -526,7 +539,9 @@ class VastProvider:
     def candidates(self, spec, blocked: dict, policy) -> tuple[list[dict], str]:
         if not spec.gpus:
             raise ValueError("a Vast search needs at least one GPU model")
-        offers, found, allowed = candidates(self.client, spec, blocked, policy.max_live)
+        offers, found, allowed = candidates(
+            self.client, spec, blocked, policy.max_live, vm_only=self.vm_only
+        )
         # A host's machines share its network, its disks and its operator.
         offers = [{**o, "failure_domain": o.get("host_id")} for o in offers]
         note = (

@@ -135,6 +135,9 @@ A task fleet could also run on a cluster. First a general provider, then what th
 ## 12. More providers
 
 Providers to add, in this order.
+- [x] Vast Linux VMs (`vast-vm`): offer filtering, personal SSH key preflight for
+  team rentals, direct VM access and a Docker GPU check before handover.
+- [x] Check one Vast VM live: bootstrap, Docker GPU access, `down` and confirmed removal.
 - [x] The groundwork: each provider declares what it can do (`providers/`); keys from the
   environment or that file; ids that are tokens.
 - [x] RunPod (REST API v2): pods as boxes, the same bootstrap as Vast, self-deletion with the

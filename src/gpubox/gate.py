@@ -282,10 +282,17 @@ class Prober:
         self.pubkey = self.key.with_name(self.key.name + ".pub").read_text().strip()
 
     def ssh(
-        self, ep: tuple[str, int], remote: str | None, *, connect_timeout: int = 10, tty=None
+        self,
+        ep: tuple[str, int],
+        remote: str | None,
+        *,
+        connect_timeout: int = 10,
+        tty=None,
+        identity: Path | None = None,
     ) -> list[str]:
         """ssh's argv for `remote` on the box; None for a login shell. `tty`: True to ask
-        for a terminal, False to refuse one, None to let ssh decide."""
+        for a terminal, False to refuse one, None to let ssh decide. Only an initial
+        bootstrap can need an identity other than the run's key."""
         opts = {
             "BatchMode": "yes",
             "IdentitiesOnly": "yes",
@@ -302,7 +309,7 @@ class Prober:
         }
         # -F /dev/null: nothing from the user's or the system's ssh_config
         # (SendEnv, extra identities, proxies) applies to these connections.
-        argv = ["ssh", "-F", "/dev/null", "-i", str(self.key), "-p", str(ep[1])]
+        argv = ["ssh", "-F", "/dev/null", "-i", str(identity or self.key), "-p", str(ep[1])]
         if tty is not None:
             argv.append("-t" if tty else "-T")
         for k, v in opts.items():

@@ -298,9 +298,14 @@ def report_result(spec: Spec, result: Result, run_id: str, expiry: int, kind=Non
     for iid in result.left:
         log(f"::warning::{noun} {iid} is not confirmed destroyed; `gpubox down` retries")
     for a in result.unanswered:
+        cleanup = (
+            "expiry alone does not stop billing; run `gpubox down` or the scheduled reaper"
+            if kind is not None and kind.lease == "reaper"
+            else "`gpubox down` looks for it, and its lease ends it"
+        )
         log(
             f"::warning::attempt {a.seq} got no answer to its create. If a box was rented it "
-            f"carries the tag {a.tag}: `gpubox down` looks for it, and its lease ends it"
+            f"carries the tag {a.tag}: {cleanup}"
         )
     if not result.winners:
         log(f"::error::no healthy {spec.gpu_text} box")
@@ -503,7 +508,7 @@ def cmd_search(args) -> int:
         raise ConfigError(f"search --ttl-min means nothing on {kind.name}")
     spec = spec_from(args)
     offers, blocked = api.search(spec, settings=settings(args))
-    if args.provider != "vast":
+    if not kind.observes_machines:
         print(f"{len(offers)} offer(s)")
         for o in offers:
             what = str(o.get("id", "")).split("#")[0]  # the offer, once per race slot

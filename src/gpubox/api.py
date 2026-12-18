@@ -134,8 +134,8 @@ class Settings:
         return self._vast
 
     def _make(self, kind, options: dict):
-        if kind is v.VastProvider:
-            return v.VastProvider(self.vast())  # one client for these settings
+        if issubclass(kind, v.VastProvider):
+            return kind(self.vast())  # one client for these settings
         if kind is sl.Slurm and not options.get("login"):
             raise ConfigError(
                 "a Slurm cluster needs its login host (--login HOST): as `ssh HOST` "
@@ -338,7 +338,7 @@ def up(
             except BaseException as also:
                 exc.add_note(
                     f"its teardown failed too ({also!r}): `gpubox down --run-id {begun[0]}` "
-                    "retries; each box also ends at its lease"
+                    "retries; verify removal with the provider"
                 )
         raise
 
@@ -393,7 +393,7 @@ def _up(spec, namespace, name, policy, s, provider, ssh_config, on_run_id, on_re
             if not getattr(provider, "startup_script", True):  # the first probe sends it
                 prober.boot = vmbox.startup_script(prober.pubkey, spec.image)
         else:
-            prober = Prober(key_dir(s.state_dir, run_id))
+            prober = getattr(provider, "launch_prober", Prober)(key_dir(s.state_dir, run_id))
         launch = L.Launch(provider, spec, policy, state, prober)
         result = launch.run(blocked)
         won = bool(result.winners)  # the outcome, decided: nothing below may change it
@@ -496,14 +496,14 @@ def search(spec: Spec, *, want: int = 2, state_dir=None, **settings):
     kind = providers.kind(s.provider)
     if not kind.searchable:
         raise ConfigError(f"there are no offers to search on {kind.name}")
-    if kind is not v.VastProvider:
+    if not kind.observes_machines:
         offers, _ = s.named_provider().candidates(spec, {}, Policy(spare=0))  # each once
         return offers[:want] if want > 2 else offers, {}
     obs = pol.Observations(s.observations_path)
     shared = s.shared()
     share(shared, "search")
     blocked = pol.blocklist(known_rows(obs, shared), time.time())
-    offers, _, _ = v.candidates(s.vast(), spec, blocked, want)
+    offers, _ = s.named_provider().candidates(spec, blocked, Policy(count=want, spare=0))
     return offers, blocked
 
 
@@ -671,7 +671,7 @@ class Run:
             # The block's own exception is what the caller needs to see; the
             # teardown's failure is said, with how to finish it.
             log(f"WARNING: the teardown of run {self.id} failed ({failed!r}); "
-                f"`gpubox down --run-id {self.id}` retries; each box also ends at its lease")  # fmt: skip
+                f"`gpubox down --run-id {self.id}` retries; verify removal with the provider")  # fmt: skip
         return False
 
 
@@ -719,7 +719,7 @@ class Box:
         if destroy_after and not run.kind.self_destroy:
             raise ConfigError(
                 f"a box on {run.kind.name} cannot destroy itself (no --destroy-after); "
-                "`gpubox down` ends it, and its lease"
+                "use `gpubox down` to end it"
             )
         env = {
             **(env or {}), "GPUBOX_RUN_ID": run.id, "GPUBOX_JOB": job_id,

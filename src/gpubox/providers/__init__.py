@@ -11,6 +11,8 @@ Each provider class (base.py describes the calls) also says, as class attributes
                       into the box's container; vmbox.py)
     startup_script    ("vm") the cloud runs our script at boot; if False, the first
                       probe sends it (vmbox.VmProber.boot)
+    launch_prober     optional SSH prober factory for initial access during launch;
+                      later commands use only the run's key
     spawn             how a job is started on a box: "setsid", or "runner" (the box's
                       own long-lived process starts it; job.start_command)
     own_sshd          a box runs an sshd we start: one that refuses the run's key shows
@@ -42,14 +44,14 @@ that every class declares the above.
 
 from __future__ import annotations
 
-from . import hyperstack, lium, lyceum, massed, runpod, shadeform, slurm, vast, verda
+from . import hyperstack, lium, lyceum, massed, runpod, shadeform, slurm, vast, vastvm, verda
 from ..errors import ConfigError
 
 KINDS = {
     k.name: k
     for k in (
         vast.VastProvider, slurm.Slurm, runpod.RunPod, shadeform.Shadeform, hyperstack.Hyperstack,
-        massed.Massed, lyceum.Lyceum, lium.Lium, verda.Verda,
+        massed.Massed, lyceum.Lyceum, lium.Lium, verda.Verda, vastvm.VastVM,
     )
 }  # fmt: skip
 
