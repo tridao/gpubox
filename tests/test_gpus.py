@@ -7,6 +7,8 @@ from gpubox import gpus
 
 # (a name as some provider, or nvidia-smi, writes it; the model it is)
 NAMES = [
+    ("AMD Instinct MI300X OAM", "MI300X"), ("AMD Instinct MI350 OAM", "MI350X"),
+    ("amd mi 355x", "MI355X"), ("MI300A", "MI300A"), ("MI250X", "MI250X"),
     # H100: three chips
     ("H100 SXM", "H100-SXM"), ("NVIDIA H100 80GB HBM3", "H100-SXM"),
     ("1x H100 SXM5 80GB", "H100-SXM"), ("H100-80G-SXM5", "H100-SXM"),
@@ -68,7 +70,7 @@ def test_every_model_reads_back_from_its_own_name():
 
 @pytest.mark.parametrize(
     "name",
-    ["Quadro P1000", "CMP 170HX", "AMD Instinct MI300X OAM", "NVIDIA Graphics Device", "", "x"],
+    ["Quadro P1000", "CMP 170HX", "NVIDIA Graphics Device", "", "x"],
 )
 def test_a_name_that_is_no_known_model_is_none(name):
     assert gpus.identify(name) is None
@@ -108,7 +110,13 @@ def test_several_names_for_one_gpu_are_read_together_the_first_naming_the_family
         ("RTX 6000", "RTX PRO 6000 WS", None, False),  # another card, not a word away
         ("A100", "A100X", None, False),
         ("V100", "Tesla V100S", None, False),
-        ("MI300X", "AMD Instinct MI300X OAM", None, True),  # unknown: word by word
+        ("MI300X", "AMD Instinct MI300X OAM", None, True),
+        ("AMD MI 355X", "MI355X", None, True),
+        ("MI350X", "AMD Instinct MI355X", None, False),
+        ("MI300A", "AMD Instinct MI300X", None, False),
+        ("MI355X 288GB", "AMD Instinct MI355X", 294, True),
+        ("MI355X 288GB", "AMD Instinct MI355X", 192, False),
+        ("MI355X 192GB", "1x MI355X 288GB", None, False),
         ("", "NVIDIA H100 PCIe", None, False),
         ("L40S", "L40-spot", None, False),
         ("L4", "NVIDIA L4", 23.0, True),
@@ -143,5 +151,5 @@ def test_a_model_is_matched_as_gpus_reads_it_and_otherwise_word_by_word():
     assert gpus.matches("H100 SXM", "NVIDIA H100 80GB HBM3")  # HBM3: the SXM one
     assert not gpus.matches("H100 SXM", "NVIDIA H100 PCIe") and not gpus.matches("", "x")
     # A model gpus.py does not know is matched word by word, in order.
-    assert gpus.matches("AMD MI300X", "AMD Instinct MI300X OAM")
-    assert not gpus.matches("OAM MI300X", "AMD Instinct MI300X OAM")
+    assert gpus.matches("CMP HX", "CMP 170HX")
+    assert not gpus.matches("HX CMP", "CMP 170HX")

@@ -73,7 +73,7 @@ class RunPod:
     default_spare = 1
     renewable = True  # its lease can be moved (relabel)
     requires = frozenset({"image", "price_cap"})
-    features = frozenset({"image", "price_cap", "ssh_config", "any_gpu"})
+    features = frozenset({"image", "price_cap", "ssh_config", "any_gpu", "amd"})
     searchable = True
     searches_lease = False
     lease_slack = 0  # its lease ends a box at the tag's expiry
@@ -96,10 +96,13 @@ class RunPod:
     def _placement(self, spec) -> dict:
         """Per-GPU host minimums, as the catalog and pod creation both take them."""
         n = spec.num_gpus
-        return {
+        placement = {
             "minVcpuCountPerGpu": math.ceil(spec.box_cpus / n),
             "minRamPerGpu": math.ceil(spec.box_ram_gb / n),
         }
+        if spec.min_cuda and not spec.amd:
+            placement["minCudaVersion"] = f"{spec.min_cuda:.1f}"
+        return placement
 
     def candidates(self, spec, blocked: dict, policy) -> tuple[list[dict], str]:
         """GPU types in stock, in each data center that has them, cheapest first, within
@@ -133,8 +136,6 @@ class RunPod:
         """Price and placement for GPU types in stock on one tier."""
         n = spec.num_gpus
         query = {"include": "AVAILABILITY", "product": "POD", "count": n, "cloud": cloud}
-        if spec.min_cuda:
-            query["minCudaVersion"] = f"{spec.min_cuda:.1f}"
         query.update(self._placement(spec))
         data = self.client.call("GET", "catalog/gpus", query=query)
         listed = data.get("gpus") if isinstance(data, dict) else None
@@ -142,9 +143,13 @@ class RunPod:
             raise RunpodError(200, f"unexpected answer to the GPU catalog: {str(data)[:200]}")
         tier = cloud.lower()
         cap = spec.max_dph_per_gpu * n + 1e-9
+        amd = spec.amd
         found = []
         for g in listed:
             if not isinstance(g, dict) or not isinstance(g.get("id"), str):
+                continue
+            # Even without a CUDA minimum, a CUDA image must not land on an AMD pod.
+            if gpus.is_amd(g.get("manufacturer"), g["id"], g.get("name")) != amd:
                 continue
             memory = g.get("memory") if type(g.get("memory")) in (int, float) else None
             if spec.gpus and not any(
@@ -178,8 +183,6 @@ class RunPod:
         CreateRefused, except a refused key, which is ours to fix; an id only from a 201
         that carries one; anything else may have created a pod (CreateUnknown)."""
         gpu = {"id": offer["_gpu"], "count": spec.num_gpus, **self._placement(spec)}
-        if spec.min_cuda:
-            gpu["minCudaVersion"] = f"{spec.min_cuda:.1f}"
         body = {
             "name": label,
             "cloud": offer["_cloud"],

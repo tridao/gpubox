@@ -2,8 +2,8 @@
 
 The gate runs on the box with the image's own python3 and prints one JSON
 line. It checks the machine, not the project: a bug in the code under test
-must fail its tests, not get machines blocked. Its CUDA checks use the image's
-PyTorch, and run only where that is a CUDA build.
+must fail its tests, not get machines blocked. Compute checks use the image's
+PyTorch when built for CUDA or ROCm.
 
 A caller's own checks (`Spec.gate_script`) run after it passes, and speak the
 same verdict protocol (`read_hook`).
@@ -25,17 +25,17 @@ from . import gpus
 from .policy import REASONS
 from .onbox import LOAD_ENV
 
-GATE_VERSION = 7  # 2: CUDA checks skipped without a CUDA build of PyTorch; 3: driver_too_old;
+GATE_VERSION = 8  # 2: CUDA checks skipped without a CUDA build of PyTorch; 3: driver_too_old;
 # 4: the model compared without case or punctuation, as the providers' searches compare it;
 # 5: the model compared as gpus.py reads it, form factor and memory included;
 # 6: recheck apparently stuck RTX 5090 utilization after a clean CUDA exit
-# 7: GB10 unified memory
+# 7: GB10 unified memory; 8: AMD inventory and ROCm compute checks
 
 # Verdicts the gate gives that are about the caller's choice, not the machine: the box
 # fails, nobody is blamed. driver_too_old: the host's driver supports an older CUDA major
 # version than the image's PyTorch was built for (CUDA 13 on a 12.x driver fails; any
 # 13.x driver runs a 13.x build).
-NO_BLAME = ("driver_too_old", "unverified_gpu")
+NO_BLAME = ("driver_too_old", "unverified_gpu", "wrong_image")
 
 # The script, with gpus.py before it: the model is read on the box as the searches read it.
 GATE_SCRIPT = (
@@ -60,8 +60,51 @@ def done(reason=None, detail=""):
     sys.exit(0)
 
 selector = ["-i", visible] if visible else []
+amd = is_amd(*want.get("gpus", []))
+backend = "ROCm" if amd else "CUDA"
+
+def amd_query(*args):
+    r = subprocess.run(["amd-smi", *args, "--json"], capture_output=True, text=True, timeout=30)
+    if r.returncode:
+        done("runtime_error", "amd-smi failed: " + (r.stderr or r.stdout).strip()[:300])
+    data = json.loads(r.stdout)
+    # ROCm 7 wraps the list in gpu_data and quantities in {value, unit}.
+    devices = data["gpu_data"] if isinstance(data, dict) else data
+    by_id = {str(d["gpu"]): d for d in devices}
+    if len(by_id) != len(devices):
+        done("runtime_error", "duplicate GPU in amd-smi output")
+    return by_id
+
+def amd_value(x):
+    return int(x["value"] if isinstance(x, dict) else x)
+
+def amd_smi():
+    # Match the column order of nvidia-smi below. Only the metrics change between samples.
+    try:
+        if not amd_cards:
+            amd_cards.update(amd_query("static", "--asic", "--driver"))
+        metrics = amd_query("metric", "--usage", "--mem-usage")
+        if amd_cards.keys() != metrics.keys():
+            done("runtime_error", "amd-smi inventory and metrics disagree")
+        result = []
+        for index, card in amd_cards.items():
+            metric = metrics[index]
+            mem = metric["mem_usage"]  # MiB, even when labelled MB
+            result.append([
+                index, card["asic"]["market_name"],
+                amd_value(mem["total_vram"]), amd_value(mem["used_vram"]),
+                amd_value(metric["usage"]["gfx_activity"]), "?",
+                card.get("driver", {}).get("version"), None,
+            ])
+        return result
+    except FileNotFoundError:
+        done("wrong_image", "AMD GPUs need a ROCm image with amd-smi on PATH")
+    except (OSError, subprocess.TimeoutExpired, ValueError, TypeError, KeyError) as exc:
+        done("runtime_error", "cannot read amd-smi: " + str(exc)[:300])
 
 def smi():
+    if amd:
+        return amd_smi()
     r = subprocess.run(
         ["nvidia-smi", "--format=csv,noheader,nounits", "--query-gpu="
          "index,name,memory.total,memory.used,utilization.gpu,power.draw,driver_version,pci.bus_id"]
@@ -103,6 +146,7 @@ def skip_compute(message):
     done()
 
 
+amd_cards = {}
 rows = smi()
 out["gpus"] = [r[1] for r in rows]
 out["driver"] = rows[0][6] if rows else None
@@ -110,7 +154,8 @@ out["cpus"] = (len(os.sched_getaffinity(0)) if scoped and hasattr(os, "sched_get
                else os.cpu_count())
 out["disk_free_gb"] = shutil.disk_usage("/").free >> 30
 if len(rows) != want["num_gpus"]:
-    done("wrong_hardware", "expected %d GPUs, nvidia-smi lists %d" % (want["num_gpus"], len(rows)))
+    done("wrong_hardware", "expected %d GPUs, %s lists %d" %
+         (want["num_gpus"], "amd-smi" if amd else "nvidia-smi", len(rows)))
 # Only a requested memory size needs a second source when nvidia-smi has none.
 need_vram = False
 for index, name, total, *_ in rows:
@@ -196,7 +241,7 @@ def retry_stuck(history):
 
 # Keep the gate process free of CUDA contexts until the idle check is over.
 util, used, watts, history = sample_idle()
-if util == 100 and used <= 8 and retry_stuck(history):
+if not amd and util == 100 and used <= 8 and retry_stuck(history):
     time.sleep(2)  # let the driver's utilization window roll past our own work
     util, used, watts, _ = sample_idle()
 out["idle_util"], out["idle_used_mib"], out["idle_watts"] = util, used, watts
@@ -208,11 +253,8 @@ if util > 20 or used > 512:
 # driver, a CUDA error) is still a statement about this box, so it becomes a
 # verdict instead of a traceback. done() leaves through SystemExit, untouched.
 #
-# The CUDA checks need a CUDA build of PyTorch. An image without PyTorch, or
-# with a CPU-only build, has no use for them, and that says nothing about the
-# machine: they are skipped. A CUDA build that cannot use the GPU is the machine,
-# unless the driver is for an older CUDA major version than the build: that is the
-# caller's choice of host (`--min-cuda`), and it is said so.
+# ROCm builds expose the same torch.cuda operations and device names as CUDA
+# builds. Only CUDA has the driver version and compute capability checks.
 try:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -221,33 +263,39 @@ try:
         except ModuleNotFoundError as exc:
             if exc.name != "torch":
                 raise  # PyTorch is there, and something it needs is not
-            skip_compute("no PyTorch in the image: CUDA checks skipped")
+            skip_compute("no PyTorch in the image: %s checks skipped" % backend)
         out["torch"] = torch.__version__
         cuda_build = getattr(torch.version, "cuda", None)
-        if not cuda_build:
-            skip_compute("CPU-only PyTorch: CUDA checks skipped")
+        hip_build = getattr(torch.version, "hip", None)
+        if not (cuda_build or hip_build):
+            skip_compute("CPU-only PyTorch: %s checks skipped" % backend)
+        if (cuda_build and amd) or (hip_build and not amd):
+            done("wrong_image", "the image needs a %s build of PyTorch for this GPU" % backend)
         available = torch.cuda.is_available()
+    init_error = "runtime_error" if amd else "cuda_init"
     if not available:
-        built = re.match(r"(\d+)\.(\d+)", str(torch.version.cuda))
-        drv = driver_cuda()
-        if built and drv and drv[0] < int(built.group(1)):
-            out["needs_cuda"] = int(built.group(1))
-            done("driver_too_old", "the host's driver supports CUDA %d.%d, the image's PyTorch "
-                 "is built for CUDA %s" % (drv[0], drv[1], torch.version.cuda))
-        done("cuda_init", "CUDA unavailable: " + "; ".join(str(w.message) for w in caught)[:300])
-    if torch.cuda.device_count() != want["num_gpus"]:
-        done("cuda_init", "torch sees %d GPUs, expected %d"
-             % (torch.cuda.device_count(), want["num_gpus"]))
+        if cuda_build:
+            built = re.match(r"(\d+)\.(\d+)", str(cuda_build))
+            drv = driver_cuda()
+            if built and drv and drv[0] < int(built.group(1)):
+                out["needs_cuda"] = int(built.group(1))
+                done("driver_too_old", "the host's driver supports CUDA %d.%d, the image's PyTorch "
+                     "is built for CUDA %s" % (drv[0], drv[1], cuda_build))
+        done(init_error, backend + " unavailable: " + "; ".join(str(w.message) for w in caught)[:300])
+    count = torch.cuda.device_count()
+    if count != want["num_gpus"]:
+        done(init_error, "torch sees %d GPUs, expected %d" % (count, want["num_gpus"]))
 
     gen = torch.Generator().manual_seed(0)
     a, b = torch.randn(1024, 1024, generator=gen), torch.randn(1024, 1024, generator=gen)
     ref = a.double() @ b.double()
     for i in range(want["num_gpus"]):
         dev = "cuda:%d" % i
-        cap = list(torch.cuda.get_device_capability(i))
-        if want["capability"] and cap != want["capability"]:
-            done("compute_mismatch", "%s has compute capability %s, expected %s"
-                 % (dev, cap, want["capability"]))
+        if want["capability"]:
+            cap = list(torch.cuda.get_device_capability(i))
+            if cap != want["capability"]:
+                done("compute_mismatch", "%s has compute capability %s, expected %s"
+                     % (dev, cap, want["capability"]))
         err = ((a.to(dev) @ b.to(dev)).cpu().double() - ref).abs().max().item()
         if not err < 1e-2:
             done("runtime_error", "%s: matmul differs from the CPU reference by %g" % (dev, err))
@@ -262,7 +310,7 @@ try:
             done("runtime_error", "%s: memory read-back failed" % dev)
         del x
         torch.cuda.empty_cache()
-    out["checks"] = "CUDA checks passed"
+    out["checks"] = "%s checks passed" % backend
 except Exception as exc:
     done("runtime_error", "%s: %s" % (type(exc).__name__, str(exc)[:300]))
 done()

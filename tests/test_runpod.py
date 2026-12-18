@@ -130,6 +130,32 @@ def test_only_the_models_asked_for_and_never_above_the_cap():
     assert p.candidates(cheap, {}, L.Policy())[0] == []
 
 
+def test_amd_placement_uses_the_exact_model_without_cuda():
+    p, api = make(cloud="SECURE")
+    mi350 = {**CATALOG[1], "id": "AMD Instinct MI350 OAM", "name": "MI350X", "memory": 294}
+    mi355 = {**mi350, "id": "AMD Instinct MI355X", "name": "MI355X"}
+    api.catalogs["SECURE"] = [mi350, mi355, CATALOG[0]]
+    spec = L.Spec(image="rocm:1", gpus="AMD MI 355X", max_dph_per_gpu=3, num_gpus=2)
+    (offer,), _ = p.candidates(spec, {}, L.Policy(spare=0))
+    assert offer["_gpu"] == mi355["id"] and offer["dph_total"] == 5.98
+    assert "minCudaVersion" not in api.calls[-1][3]
+    p.create(offer, spec, make_tag(RUN_ID, 1, EXPIRY), "k", EXPIRY)
+    body = api.calls[-1][2]
+    assert body["gpu"] == {
+        "id": mi355["id"], "count": 2, "minVcpuCountPerGpu": 8, "minRamPerGpu": 32,
+    }  # fmt: skip
+    assert body["image"] == spec.image
+    any_gpu = L.Spec(image="i", gpus=(), max_dph_per_gpu=3, min_cuda=0)
+    assert {o["_gpu"] for o in p.candidates(any_gpu, {}, L.Policy())[0]} == {CATALOG[0]["id"]}
+
+
+def test_amd_rejects_cuda_capability_and_mixed_requests():
+    with pytest.raises(ValueError, match="capability"):
+        L.Spec(image="i", gpus="MI355X", capability=(9, 0), max_dph_per_gpu=3)
+    with pytest.raises(ValueError, match="separately"):
+        L.Spec(image="i", gpus=("H100", "MI355X"), max_dph_per_gpu=3)
+
+
 def test_the_default_pool_combines_both_tiers_cheapest_first():
     p, api = make()
     offers, note = p.candidates(SPEC, {}, L.Policy(spare=0))

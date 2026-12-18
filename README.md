@@ -216,8 +216,9 @@ The same as on Vast, with RunPod's pods: the race, the gate, jobs, `ssh`,
 `renew` and the lease all work as they do there. RunPod chooses the machine:
 an offer is a GPU type in a data center that has it in stock, at RunPod's
 list price, and `--gpu` is read as everywhere (`H100-SXM` is RunPod's "NVIDIA
-H100 80GB HBM3"; without `--gpu`, any model under the price cap). A pod deletes
-itself when its lease ends, with the key RunPod gives each pod.
+H100 80GB HBM3"). Without `--gpu`, gpubox looks for NVIDIA models under
+the price cap. A pod deletes itself when its lease ends, with the key
+RunPod gives each pod.
 By default, `search` and `up` consider both Secure and Community Cloud,
 cheapest first; ties prefer Secure. Use `--runpod-cloud secure` to avoid
 Community hosts, or `--runpod-cloud community` to restrict to them. Stock
@@ -233,6 +234,24 @@ deleting the pod. Use `down` to confirm teardown.
 
 As everywhere, `--min-cpus` and `--min-ram-gb` default to max(16, 8 per GPU)
 CPUs and 32 GB per GPU: pass smaller ones to admit RunPod's smaller pods.
+
+**AMD Instinct.** Name the GPU and use a ROCm image with `python3` and
+`amd-smi` on `PATH`. For example:
+
+```bash
+gpubox search --provider runpod --gpu MI355X --max-dph-per-gpu 6
+gpubox up --provider runpod --gpu MI355X --max-dph-per-gpu 6 \
+    --image rocm/pytorch:rocm7.1_ubuntu24.04_py3.12_pytorch_release_2.8.0 \
+    --disk-gb 60 --startup-timeout 480 --stall-timeout 480 \
+    --namespace dev --name instinct --spare 0 --max-attempts 1
+gpubox ssh -- amd-smi metric --usage --mem-usage --json
+gpubox down
+```
+
+`MI355X` and `"AMD MI 355X"` request the same card. If RunPod doesn't list
+it, `search` won't substitute another model. To allow alternatives, add
+`--gpu MI350X` or `--gpu MI300X`. AMD requests ignore `--min-cuda` and
+reject `--capability` or a mix of AMD and NVIDIA models.
 
 Not yet on RunPod: `--interruptible`, `--registry-user` (private images) and
 `--exclude-country`; and machines are not recorded (RunPod's API does not
@@ -494,7 +513,7 @@ run, and `observations.jsonl`.
   (`--must-reach`); the GPU idle. An RTX 5090 stuck reporting 100% with
   almost no memory in use and no visible compute process gets one recheck
   after a clean CUDA context exit, not a GPU reset. Where the image has a
-  CUDA build of PyTorch, also: CUDA works, a matmul on every GPU matches the
+  CUDA or ROCm build of PyTorch, also: a matmul on every GPU matches the
   CPU, and most of the VRAM can be allocated. It needs `python3` in the image.
 - **Your own checks.** `--gate-script FILE` runs on each box after the gate
   passes (by its `#!` line, else bash; at most `--gate-timeout` seconds).

@@ -64,6 +64,7 @@ FEATURES = {
     "exclude_country": "countries to skip (--exclude-country)",
     "ssh_config": "an SSH configuration entry (--ssh-config)",
     "any_gpu": "any GPU model (no --gpu)",
+    "amd": "AMD GPUs",
 }
 
 
@@ -84,9 +85,16 @@ def options_of(meta: dict) -> dict:
     return dict(meta.get("options") or meta.get("slurm") or {})  # "slurm": an older name
 
 
+def check_gpu(k, spec) -> None:
+    """Search and launch must agree on which GPU families a provider supports."""
+    if spec.amd and "amd" not in k.features:
+        raise ConfigError(f"not on {k.name}: {FEATURES['amd']} (use --provider runpod)")
+
+
 def check_spec(k, spec, *, ssh_config: bool = False) -> None:
     """Refuse what this provider cannot do, and insist on what it needs, before anything
     is rented."""
+    check_gpu(k, spec)
     asked = {
         "image": bool(spec.image),
         "price_cap": bool(spec.max_dph_per_gpu),

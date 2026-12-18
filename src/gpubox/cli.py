@@ -598,7 +598,7 @@ def main(argv=None) -> int:
         s.add_argument(
             "--gpu",
             action="append",
-            help='GPU model: "H100" (any form), "H100-SXM", "A100 80GB", "RTX 5090" '
+            help='GPU model: "H100" (any form), "H100-SXM", "RTX 5090", "MI355X" (RunPod) '
             "(gpus.py; Vast: required; Slurm: checked by the gate); repeat to accept any "
             "of several models",
         )
@@ -614,7 +614,7 @@ def main(argv=None) -> int:
             "--min-cuda",
             type=number(float, 0),
             default=13.0,
-            help="lowest CUDA version the host's driver must support (default 13.0)",
+            help="lowest CUDA version the host's driver must support (default 13.0; ignored on AMD)",
         )
         s.add_argument("--disk-gb", type=number(int, 1), default=40)
         s.add_argument(

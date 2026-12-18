@@ -41,6 +41,15 @@ def test_up_refuses_what_a_provider_cannot_do_and_insists_on_what_it_needs():
     providers.check_spec(providers.kind("slurm"), L.Spec(image="", gpus=(), max_dph_per_gpu=0))
 
 
+def test_amd_requires_a_provider_with_amd_support():
+    spec = L.Spec(image="i", gpus="MI355X", max_dph_per_gpu=3)
+    providers.check_spec(rp.RunPod, spec)
+    with pytest.raises(ConfigError, match="AMD GPUs"):
+        providers.check_spec(providers.kind("vast"), spec)
+    with pytest.raises(ConfigError, match="AMD GPUs"):
+        api.search(spec, provider="vast")
+
+
 def test_the_earlier_name_of_the_options_still_works(tmp_path):
     s = api.Settings(state_dir=tmp_path, provider="slurm", slurm={"login": "x"})
     assert s.options == {"login": "x"}

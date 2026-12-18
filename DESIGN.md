@@ -366,10 +366,17 @@ kernel nor resets a GPU. Only a clean exit followed by a two-second cooldown
 and a fresh passing idle check clears the rejection. A missing driver or
 failed probe leaves the `busy_gpu` verdict in place.
 
-Where the image has a CUDA build of PyTorch, also: CUDA initialises, and per
-GPU a matmul checked against the CPU and 80% of free VRAM allocated and
-filled. Without PyTorch, or with a CPU-only build, those are skipped: that
-says nothing about the machine. A CUDA build that cannot use the GPU does,
+For AMD, `amd-smi static` supplies model and driver. `amd-smi metric` gives
+VRAM and graphics activity for the same GPU indices on each sample. Missing
+measurements fail the check rather than counting as idle. ROCm PyTorch
+(`torch.version.hip`) uses the same `torch.cuda` operations as CUDA, but has
+no CUDA driver minimum or compute capability to check. A build for the
+other vendor fails without blaming the machine.
+
+With a GPU build of PyTorch, the gate checks that the runtime initialises
+and, on each GPU, compares a matmul against the CPU and allocates and fills
+80% of free VRAM. Without PyTorch, or with a CPU-only build, it skips these
+checks. A CUDA build that cannot use the GPU counts against the machine,
 unless the host's driver is for an older CUDA major version than the build
 (a cu132 PyTorch on a 570 driver, CUDA 12.8, was seen to fail this way;
 on 580 and 590 drivers, CUDA 13.0 and 13.1, it ran, and so did QuACK's
@@ -652,6 +659,17 @@ once per slot of the race because it can hold several boxes. A data center
 that turns out full answers 400 ("no longer any instances available"): the
 explicit no of a stale offer, which costs no attempt. A MIG slice is offered
 only to whoever names it.
+
+One launch has one image, so it targets either AMD or NVIDIA. Only an
+explicit AMD request selects AMD stock. Search and create share placement
+constraints: both omit `minCudaVersion` on AMD, since even an in-stock AMD
+type can report no availability with that filter. The display name MI350X
+and the catalog ID `AMD Instinct MI350 OAM` refer to the same model. Create
+sends the original ID, not the normalized model or the display name.
+
+One Secure Cloud MI350X with the ROCm 7.1 PyTorch 2.8 image in the README
+was reachable after 247 s and passed the gate after 262 s. The card reported
+`AMD Instinct MI350X`, not MI355X. `down` left no pod from the run.
 
 A pod says RUNNING before its container is up; it is running for gpubox
 once it has an SSH address. The v2 API names no machine and gives no
@@ -979,10 +997,11 @@ provider states apart). Vast's search takes only Vast's own
 names, so it is asked for the names in its list (`vast.GPU_NAMES`) that are
 the model, and the name as written in case it is a new one of Vast's; what
 comes back is checked again, form and memory included (`gpu_ram`). The gate
-reads what nvidia-smi says on the box with the same code: `gpus.py` is sent
-ahead of the gate script, so it is plain Python that runs as far back as
-3.7 (a test parses the whole script as 3.7's grammar). A name `gpus.py` does not know is matched word by word, in order, as it
-was before, and `up` and `search` say so; SkyPilot instead refuses an
+reads what nvidia-smi or amd-smi says on the box with the same code:
+`gpus.py` is sent ahead of the gate script and must run on Python 3.7
+(a test parses the whole script with 3.7's grammar). Unknown names are
+matched word by word, in order. `up` and `search` say when this happens.
+SkyPilot instead refuses an
 unknown or ambiguous name, which would hold up a new GPU until the table has
 it.
 

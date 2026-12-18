@@ -482,7 +482,7 @@ def reap(namespace: str, *, destroy: bool = False, policy: Policy | None = None,
 
 def _note_unknown_models(spec: Spec) -> None:
     """Say which of the models asked for gpus.py does not know: those are matched word by
-    word, as a provider or nvidia-smi writes them."""
+    word, as a provider or the box writes them."""
     for model in spec.gpus:
         if gpus.asked(model) is None:
             log(f"NOTE: {model!r} is not a GPU model gpubox knows (gpus.py): it is matched "
@@ -496,6 +496,7 @@ def search(spec: Spec, *, want: int = 2, state_dir=None, **settings):
     kind = providers.kind(s.provider)
     if not kind.searchable:
         raise ConfigError(f"there are no offers to search on {kind.name}")
+    providers.check_gpu(kind, spec)
     if not kind.observes_machines:
         offers, _ = s.named_provider().candidates(spec, {}, Policy(spare=0))  # each once
         return offers[:want] if want > 2 else offers, {}

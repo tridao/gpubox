@@ -1,4 +1,4 @@
-"""GPU models by one name, whatever a provider or nvidia-smi calls them.
+"""GPU models by one name, whatever a provider, nvidia-smi or amd-smi calls them.
 
 Every provider names its GPUs its own way ("H100 SXM", "NVIDIA H100 80GB HBM3",
 "1x H100 SXM5 80GB", "H100-80G-PCIe"), and nvidia-smi another. A model here is a family
@@ -13,7 +13,7 @@ asked for (`--gpu`) is what a name says:
     RTX 4090     the desktop card: not the laptop chip, not the 4090 D, whatever its memory
 
 A name that is not known as a model is matched word by word, in order, as before
-(`words_match`). The gate checks what nvidia-smi says the same way, on the box: this
+(`words_match`). The gate checks what the box reports the same way: this
 file is sent with it (gate.py), so it is plain Python that runs as far back as 3.7.
 """
 
@@ -87,7 +87,24 @@ def _laptop(t: str) -> str:
     return "Laptop" if re.search(r" (?:laptop|mobile) ", t) else ""
 
 
+_INSTINCT = re.compile(r" mi (\d{3})(?: ([ax]))? ")
+
+
+def is_amd(*names) -> bool:
+    """An explicit AMD request or an AMD catalog entry, including a bare MI model."""
+    for name in names:
+        t = _spaced(name)
+        if _INSTINCT.search(t) or re.search(r" (amd|instinct|radeon) ", t):
+            return True
+    return False
+
+
 def _family(t: str) -> str | None:
+    m = _INSTINCT.search(t)
+    if m:
+        # Some catalog IDs omit the X present in the display name and on the card.
+        suffix = m[2] or ("x" if m[1] in ("350", "355") else "")
+        return "MI" + m[1] + suffix.upper()
     m = re.search(r" rtx ?pro (\d{4}) ", t)
     if m:
         return "RTXPRO" + m.group(1)
@@ -140,6 +157,9 @@ def _form(family: str, t: str) -> str | None:
 
 def _memory(t: str) -> float | None:
     # "80 gb", "80 g", "8 gb"; not a model's own number ("a 10 g" is the A10G).
+    # Keep a word between the count and memory so neither X in "1x MI355X 288GB"
+    # looks like a model prefix before 288.
+    t = _INSTINCT.sub(" mi ", t)
     m = re.search(r"(?<! [a-z]) (\d{1,3}) g(?:i?b)? ", t)
     return float(m.group(1)) if m else None
 

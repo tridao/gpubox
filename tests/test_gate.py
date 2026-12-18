@@ -314,14 +314,19 @@ WANT = {
 }
 
 
-def real_gate(tmp_path, torch_source=None, want=WANT, driver_cuda="12.8", smi=None, cuda=None):
-    """Run the real gate script against a stand-in nvidia-smi and, if given, a stand-in
-    PyTorch package; the interpreter's own packages are out of reach (-S)."""
+def real_gate(
+    tmp_path, torch_source=None, want=WANT, driver_cuda="12.8", smi=None, cuda=None, amd=None
+):
+    """Run the gate with fake GPU tools and, if given, a fake PyTorch package.
+    The interpreter's own packages are out of reach (-S)."""
     bin_dir, lib = tmp_path / "bin", tmp_path / "lib"
     bin_dir.mkdir(parents=True)
     lib.mkdir()
     (bin_dir / "nvidia-smi").write_text(smi or SMI)
     (bin_dir / "nvidia-smi").chmod(0o755)
+    if amd is not None:
+        (bin_dir / "amd-smi").write_text(amd)
+        (bin_dir / "amd-smi").chmod(0o755)
     if cuda is not None:
         (lib / "ctypes.py").write_text(cuda)
     if torch_source is not None:
@@ -559,11 +564,12 @@ def test_the_model_is_matched_as_the_searches_match_it(tmp_path):
     assert reason == "wrong_hardware"
 
 
-def fake_torch():
-    return """
+def fake_torch(*, hip=False, available=True, count=1, error=0.0, readback=True):
+    return f"""
 __version__ = "2.10.0"
 class version:
-    cuda = "13.0"
+    cuda = {None if hip else "13.0"!r}
+    hip = {"7.1" if hip else None!r}
 class Generator:
     def manual_seed(self, _): return self
 class _T:
@@ -575,19 +581,20 @@ class _T:
     def __sub__(self, _): return self
     def abs(self): return self
     def max(self): return self
-    def item(self): return 0.0
+    def item(self): return {error}
     def fill_(self, v): self._v = v
-    def __getitem__(self, _): return self._v
+    def __getitem__(self, _): return self._v if {readback} else 0
 def randn(*_, **__): return _T()
 def empty(n, **__): return _T(n)
 uint8 = "u8"
 class cuda:
     @staticmethod
-    def is_available(): return True
+    def is_available(): return {available}
     @staticmethod
-    def device_count(): return 1
+    def device_count(): return {count}
     @staticmethod
     def get_device_capability(_):
+        assert not version.hip
         return (12, 1)
     @staticmethod
     def get_device_name(_): return "NVIDIA GB10"
@@ -643,6 +650,90 @@ def test_only_gb10_can_skip_unavailable_measurements(tmp_path, monkeypatch, gpu,
     assert (ok, reason) == (False, outcome), detail
     if outcome is None:
         assert "cannot read GPU measurement" in detail
+
+
+def amd_smi(util=0, used=3, index=3, duplicate=False):
+    card = {"gpu": 3, "asic": {"market_name": "AMD Instinct MI355X"}, "driver": {"version": "6.14"}}
+    metric = {
+        "gpu": index,
+        "usage": {"gfx_activity": {"value": util, "unit": "%"}},
+        "mem_usage": {"total_vram": {"value": 294900, "unit": "MB"}, "used_vram": used},
+    }
+    metrics = [metric, metric] if duplicate else [metric]
+    return f"""#!/bin/sh
+case "$*" in
+  'static --asic --driver --json') echo '{json.dumps({"gpu_data": [card]})}' ;;
+  'metric --usage --mem-usage --json') echo '{json.dumps({"gpu_data": metrics})}' ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+@pytest.fixture
+def amd_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(gate, "GATE_SCRIPT", gate.GATE_SCRIPT.replace("time.sleep(2)", "pass"))
+
+    def run(*, smi=amd_smi(), torch=None, **changes):
+        want = {**WANT, "gpus": ["AMD MI 355X"], **changes}
+        return real_gate(tmp_path, torch, want=want, amd=smi)
+
+    return run
+
+
+@pytest.mark.parametrize("hip", [True, False])
+def test_amd_gate_reports_the_checks_it_ran(amd_gate, hip):
+    ok, _, detail, report = amd_gate(torch=fake_torch(hip=True) if hip else None)
+    assert ok, detail
+    assert report["checks"] == (
+        "ROCm checks passed" if hip else "no PyTorch in the image: ROCm checks skipped"
+    )
+    assert report["gpus"] == ["AMD Instinct MI355X"] and report["driver"] == "6.14"
+
+
+@pytest.mark.parametrize(
+    "changes, reason",
+    [
+        ({"gpus": ["MI350X"]}, "wrong_hardware"),
+        ({"num_gpus": 2}, "wrong_hardware"),
+        ({"min_vram_mib": 300000}, "wrong_hardware"),
+        ({"smi": amd_smi(util=21)}, "busy_gpu"),
+        ({"smi": amd_smi(used=513)}, "busy_gpu"),
+        ({"smi": amd_smi(util="N/A")}, "runtime_error"),
+    ],
+)
+def test_amd_gate_checks_hardware_without_torch(amd_gate, changes, reason):
+    ok, actual, detail, _ = amd_gate(**changes)
+    assert (ok, actual) == (False, reason), detail
+
+
+@pytest.mark.parametrize(
+    "metrics, message",
+    [({"index": 4}, "inventory and metrics disagree"), ({"duplicate": True}, "duplicate GPU")],
+)
+def test_amd_gate_checks_hardware_indices(amd_gate, metrics, message):
+    ok, reason, detail, _ = amd_gate(smi=amd_smi(**metrics))
+    assert (ok, reason) == (False, "runtime_error") and message in detail
+
+
+@pytest.mark.parametrize(
+    "failure, message",
+    [
+        ({"available": False}, "ROCm unavailable"),
+        ({"count": 2}, "torch sees 2 GPUs"),
+        ({"error": 1.0}, "matmul differs"),
+        ({"readback": False}, "memory read-back failed"),
+    ],
+)
+def test_amd_gate_rejects_broken_rocm(amd_gate, failure, message):
+    ok, reason, detail, _ = amd_gate(torch=fake_torch(hip=True, **failure))
+    assert (ok, reason) == (False, "runtime_error") and message in detail
+
+
+@pytest.mark.parametrize("image", [{"torch": fake_torch()}, {"smi": None}])
+def test_amd_gate_wrong_image_blames_nobody(amd_gate, image):
+    ok, reason, detail, report = amd_gate(**image)
+    assert (ok, reason) == (False, None) and "ROCm" in detail
+    assert report["needs_cuda"] is None
 
 
 def test_the_gate_script_is_python_an_old_image_can_run():

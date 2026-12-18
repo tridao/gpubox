@@ -38,6 +38,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import policy as pol
+from .gpus import is_amd
 from .providers import base as prov
 from .errors import ConfigError
 from . import onbox
@@ -99,6 +100,11 @@ class Spec:
         if not all(isinstance(g, str) and g.strip() for g in gpus):
             raise ValueError(f"gpus must be GPU model names: {self.gpus!r}")
         object.__setattr__(self, "gpus", gpus)
+        if self.amd:
+            if not all(map(is_amd, gpus)):
+                raise ValueError("request AMD and NVIDIA GPUs separately, with matching images")
+            if self.capability is not None:
+                raise ValueError("--capability is a CUDA requirement, not for AMD GPUs")
         if not 1 <= self.bid_markup <= 100:
             raise ValueError(f"bid_markup must be between 1 and 100: {self.bid_markup!r}")
         if (self.registry_user is None) != (self.registry_token is None):
@@ -106,6 +112,10 @@ class Spec:
         for value in (self.registry_user, self.registry_token):
             if value is not None and (not value or any(c.isspace() for c in value)):
                 raise ValueError("a registry user or token cannot be empty or contain spaces")
+
+    @property
+    def amd(self) -> bool:
+        return is_amd(*self.gpus)
 
     @property
     def box_cpus(self) -> int:

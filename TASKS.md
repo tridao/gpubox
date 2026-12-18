@@ -146,6 +146,8 @@ Providers to add, in this order.
   pod's own key. Checked live (DESIGN.md, section 14).
 - [x] Include both Secure and Community RunPod offers by default, with a direct SSH gate
   for both tiers. Keep single-tier restrictions for callers that need them.
+- [x] RunPod AMD Instinct: explicit model selection, no CUDA placement filter, and
+  health checks with amd-smi and ROCm PyTorch.
 - [ ] RunPod: private images (a registry credential per run), interruptible pods (GraphQL),
   the machine id (GraphQL) for the blocklist.
 - [x] Shadeform: an aggregator of VM clouds (Hyperstack, Massed Compute, ...), with a lease it
